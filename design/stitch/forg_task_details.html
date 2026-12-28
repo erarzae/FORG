@@ -1,0 +1,398 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FORG — Task Details</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'accent': '#9EF01A',
+        'on-accent': '#112000',
+        'success': '#9EF01A',
+        'on-success': '#112000',
+        'warning': '#F59E0B',
+        'on-warning': '#1A1200',
+        'danger': '#F87171',
+        'on-danger': '#2D0606',
+        'info': '#38BDF8',
+        'on-info': '#082032',
+        'light-primary': '#426900',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#9EF01A',
+        'light-on-primary-container': '#112000',
+        'light-secondary': '#426900',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#BEEF7D',
+        'light-on-secondary-container': '#203600',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#410002',
+        'light-background': '#F9F9FD',
+        'light-on-background': '#1A1C1F',
+        'light-surface': '#F9F9FD',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F3F3F7',
+        'light-surface-container': '#EDEDF2',
+        'light-surface-container-high': '#E8E8EC',
+        'light-surface-container-highest': '#E2E2E6',
+        'light-on-surface': '#1A1C1F',
+        'light-on-surface-variant': '#5D5E62',
+        'light-outline': '#76777B',
+        'light-outline-variant': '#C6C6CA',
+        'dark-primary': '#9EF01A',
+        'dark-on-primary': '#112000',
+        'dark-primary-container': '#203600',
+        'dark-on-primary-container': '#D3FF98',
+        'dark-secondary': '#A6D567',
+        'dark-on-secondary': '#112000',
+        'dark-secondary-container': '#262A20',
+        'dark-on-secondary-container': '#C1F280',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#0C0E11',
+        'dark-on-background': '#E2E2E6',
+        'dark-surface': '#111316',
+        'dark-surface-container-lowest': '#090B0D',
+        'dark-surface-container-low': '#15171B',
+        'dark-surface-container': '#1A1C20',
+        'dark-surface-container-high': '#22252A',
+        'dark-surface-container-highest': '#2B2E34',
+        'dark-on-surface': '#E2E2E6',
+        'dark-on-surface-variant': '#90949C',
+        'dark-outline': '#6E727A',
+        'dark-outline-variant': '#262930',
+      },
+      borderRadius: {
+        'xs': '4px',
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '8px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Alatsi"', 'sans-serif'],
+        'headline': ['"Instrument Sans"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg': ['26px', { lineHeight: '32px', letterSpacing: '-0.4px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-sm': ['16px', { lineHeight: '24px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'mono-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'mono-xs': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Alatsi&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased selection:bg-accent selection:text-on-accent">
+  <div class="min-h-[1024px] flex flex-col lg:flex-row" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Left Sidebar -->
+    <aside class="hidden lg:flex lg:w-60 lg:shrink-0 min-h-[1024px] flex-col justify-between bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div class="flex flex-col">
+        <div class="h-14 px-gutter-lg flex items-center justify-between border-b border-light-outline-variant dark:border-dark-outline-variant">
+          <div class="flex items-center gap-gutter-sm">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="shrink-0">
+              <rect x="2" y="2" width="20" height="20" rx="4" stroke="#9EF01A" stroke-width="1.75"></rect>
+              <path d="M7 9L11 12L7 15" stroke="#9EF01A" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path>
+              <path d="M12.5 15H17" stroke="#E2E2E6" stroke-width="1.75" stroke-linecap="round"></path>
+            </svg>
+            <span class="font-display text-headline-sm tracking-tight text-light-on-surface dark:text-dark-on-surface" data-design-text-token="headline-sm">FORG</span>
+          </div>
+          <span class="px-gutter-xs py-gutter-xs rounded-xs bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="mono-xs">v2.4</span>
+        </div>
+        <nav aria-label="Main navigation" class="p-gutter-md flex flex-col gap-gutter-xs">
+          <a href="#" class="flex items-center justify-between px-gutter-md py-gutter-sm rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-gutter-md">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">dashboard</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Overview</span>
+            </span>
+          </a>
+          <a href="#" class="flex items-center justify-between px-gutter-md py-gutter-sm rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-gutter-md">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">folder_code</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Projects</span>
+            </span>
+            <span class="font-mono text-mono-xs tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="mono-xs">14</span>
+          </a>
+          <a href="#" aria-current="page" class="flex items-center justify-between px-gutter-md py-gutter-sm rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant">
+            <span class="flex items-center gap-gutter-md">
+              <span class="material-symbols-outlined text-[18px] text-accent" aria-hidden="true">checklist</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Tasks</span>
+            </span>
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" role="status" class="inline-flex items-center justify-center min-w-[20px] h-5 px-gutter-xs rounded-xs bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-mono text-mono-xs tabular-nums">
+              <span data-design-text-token="mono-xs">4</span>
+            </span>
+          </a>
+          <a href="#" class="flex items-center justify-between px-gutter-md py-gutter-sm rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-gutter-md">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">smart_toy</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Agents</span>
+            </span>
+          </a>
+          <a href="#" class="flex items-center justify-between px-gutter-md py-gutter-sm rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-gutter-md">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">terminal</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Activity Logs</span>
+            </span>
+          </a>
+          <a href="#" class="flex items-center justify-between px-gutter-md py-gutter-sm rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-gutter-md">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">hub</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Integrations</span>
+            </span>
+          </a>
+          <a href="#" class="flex items-center justify-between px-gutter-md py-gutter-sm rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-gutter-md">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Settings</span>
+            </span>
+          </a>
+        </nav>
+      </div>
+      <div class="p-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-md">
+        <div class="flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant">
+          <div class="flex items-center gap-gutter-sm">
+            <span data-component-id="badge-dot" data-component-type="badge" data-component-variant="dot" role="status" aria-label="System connected" class="inline-block w-2 h-2 rounded-full bg-success"></span>
+            <span class="font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="mono-xs">Daemon · us-east-1</span>
+          </div>
+          <span class="font-mono text-mono-xs tabular-nums text-accent" data-design-text-token="mono-xs">18ms</span>
+        </div>
+        <div class="flex items-center gap-gutter-md px-gutter-xs">
+          <div class="w-8 h-8 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center shrink-0">
+            <span class="font-mono text-mono-xs text-light-on-surface dark:text-dark-on-surface" data-design-text-token="mono-xs">MV</span>
+          </div>
+          <div class="flex flex-col min-w-0">
+            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate" data-design-text-token="title-md">Marcus Vance</span>
+            <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" data-design-text-token="body-sm">Staff Engineer</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="flex-1 flex flex-col min-w-0">
+      <!-- Contextual Task Header -->
+      <header class="h-14 px-gutter-xl border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface flex items-center justify-between gap-gutter-lg">
+        <div class="flex items-center gap-gutter-md min-w-0">
+          <a href="#" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-state-change ease-state-change shrink-0">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_back</span>
+            <span class="font-label text-label-sm" data-design-text-token="label-sm">Overview</span>
+          </a>
+          <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" data-design-text-token="mono-sm">TASK-418</span>
+          <span data-component-id="badge-warning" data-component-type="badge" data-component-variant="warning" role="status" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-xs bg-dark-surface-container-high border border-warning text-warning font-mono text-mono-xs shrink-0">
+            <span class="w-1.5 h-1.5 rounded-full bg-warning" aria-hidden="true"></span>
+            <span data-design-text-token="mono-xs">Running</span>
+          </span>
+        </div>
+        <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-sm bg-accent text-on-accent font-label text-label-lg hover:bg-dark-secondary transition-colors duration-state-change ease-state-change shrink-0">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">merge</span>
+          <span data-design-text-token="label-lg">Create draft PR</span>
+        </button>
+      </header>
+
+      <!-- Main Workspace -->
+      <main class="flex-1 p-page-margin flex flex-col gap-gutter-xl max-w-[1400px] w-full mx-auto">
+        <!-- Task Description & Metadata -->
+        <section class="flex flex-col gap-gutter-md">
+          <h1 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface text-balance" data-design-text-token="headline-md">Implement sliding-window rate limiter on /v1/auth/token</h1>
+          <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-prose text-pretty" data-design-text-token="body-md">
+            Add Redis-backed sliding-window rate limiting (20 req/min per IP + tenant key) to the token issuance endpoint, returning standard Retry-After headers and structured 429 JSON responses.
+          </p>
+          <div class="flex flex-wrap items-center gap-gutter-lg pt-gutter-xs font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span data-design-text-token="mono-xs">Repo: <strong class="text-light-on-surface dark:text-dark-on-surface font-medium">acme/core-api</strong></span>
+            <span data-design-text-token="mono-xs">Branch: <strong class="text-light-on-surface dark:text-dark-on-surface font-medium">feat/rate-limiter</strong></span>
+            <span data-design-text-token="mono-xs">Model: <strong class="text-light-on-surface dark:text-dark-on-surface font-medium">Claude 3.7 Sonnet</strong></span>
+            <span class="tabular-nums" data-design-text-token="mono-xs">Started: <strong class="text-light-on-surface dark:text-dark-on-surface font-medium">14:02:11</strong></span>
+          </div>
+        </section>
+
+        <!-- Execution Stages Pipeline -->
+        <section aria-labelledby="stages-heading" class="p-gutter-lg rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-md">
+          <div class="flex items-center justify-between">
+            <h2 id="stages-heading" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">Execution Stages</h2>
+            <span class="font-mono text-mono-xs tabular-nums text-warning" data-design-text-token="mono-xs">Step 4 of 6 · 00:48 elapsed</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-gutter-sm">
+            <div class="p-gutter-md rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant flex items-center gap-gutter-sm">
+              <span class="w-2 h-2 rounded-full bg-success shrink-0" aria-hidden="true"></span>
+              <span class="font-mono text-mono-xs text-light-on-surface dark:text-dark-on-surface" data-design-text-token="mono-xs">1. Repo sync</span>
+            </div>
+            <div class="p-gutter-md rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant flex items-center gap-gutter-sm">
+              <span class="w-2 h-2 rounded-full bg-success shrink-0" aria-hidden="true"></span>
+              <span class="font-mono text-mono-xs text-light-on-surface dark:text-dark-on-surface" data-design-text-token="mono-xs">2. AST index</span>
+            </div>
+            <div class="p-gutter-md rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant flex items-center gap-gutter-sm">
+              <span class="w-2 h-2 rounded-full bg-success shrink-0" aria-hidden="true"></span>
+              <span class="font-mono text-mono-xs text-light-on-surface dark:text-dark-on-surface" data-design-text-token="mono-xs">3. Plan</span>
+            </div>
+            <div class="p-gutter-md rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-warning flex items-center gap-gutter-sm">
+              <span class="w-2 h-2 rounded-full bg-warning shrink-0" aria-hidden="true"></span>
+              <span class="font-mono text-mono-xs text-warning" data-design-text-token="mono-xs">4. Patch code</span>
+            </div>
+            <div class="p-gutter-md rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant flex items-center gap-gutter-sm">
+              <span class="w-2 h-2 rounded-full bg-dark-outline shrink-0" aria-hidden="true"></span>
+              <span class="font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="mono-xs">5. Run tests</span>
+            </div>
+            <div class="p-gutter-md rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant flex items-center gap-gutter-sm">
+              <span class="w-2 h-2 rounded-full bg-dark-outline shrink-0" aria-hidden="true"></span>
+              <span class="font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="mono-xs">6. Open PR</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- AI Reasoning Summary -->
+        <section aria-labelledby="reasoning-heading" class="p-gutter-lg rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-sm">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[18px] text-accent" aria-hidden="true">psychology</span>
+            <h2 id="reasoning-heading" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">AI Reasoning Summary</h2>
+          </div>
+          <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty" data-design-text-token="body-sm">
+            Identified existing ioredis client in <span class="font-mono text-mono-xs text-light-on-surface dark:text-dark-on-surface">src/config/redis.ts</span>. Using atomic Lua sorted-set sliding window to prevent race conditions under concurrent burst traffic. Middleware will mount exclusively on <span class="font-mono text-mono-xs text-light-on-surface dark:text-dark-on-surface">/v1/auth/token</span> before Zod payload validation.
+          </p>
+        </section>
+
+        <!-- Inspection Tabs: Terminal Logs, File Changes, Test Results -->
+        <div data-component-id="tabs-with-icon" data-component-type="tabs" data-component-variant="with-icon" class="flex flex-col gap-gutter-md">
+          <div role="tablist" aria-label="Task artifacts" class="flex items-center gap-gutter-xl border-b border-light-outline-variant dark:border-dark-outline-variant">
+            <button role="tab" id="tab-terminal" aria-selected="true" aria-controls="panel-terminal" tabindex="0" onclick="switchTaskTab(&#39;terminal&#39;)" class="inline-flex items-center gap-gutter-xs pb-gutter-md border-b-2 border-accent text-light-on-surface dark:text-dark-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">terminal</span>
+              <span data-design-text-token="label-lg">Terminal logs</span>
+            </button>
+            <button role="tab" id="tab-changes" aria-selected="false" aria-controls="panel-changes" tabindex="-1" onclick="switchTaskTab(&#39;changes&#39;)" class="inline-flex items-center gap-gutter-xs pb-gutter-md border-b-2 border-transparent text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">difference</span>
+              <span data-design-text-token="label-lg">File changes (3)</span>
+            </button>
+            <button role="tab" id="tab-tests" aria-selected="false" aria-controls="panel-tests" tabindex="-1" onclick="switchTaskTab(&#39;tests&#39;)" class="inline-flex items-center gap-gutter-xs pb-gutter-md border-b-2 border-transparent text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">fact_check</span>
+              <span data-design-text-token="label-lg">Test results (14/16)</span>
+            </button>
+          </div>
+
+          <!-- Panel 1: Terminal Logs -->
+          <div role="tabpanel" id="panel-terminal" aria-labelledby="tab-terminal" tabindex="0" class="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg font-mono text-mono-sm flex flex-col gap-gutter-sm">
+            <div class="flex items-start gap-gutter-sm"><span class="w-2 h-2 rounded-full bg-success mt-1.5 shrink-0" aria-hidden="true"></span><p class="tabular-nums" data-design-text-token="mono-sm"><span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">[14:02:11]</span> Initializing engineering agent in fly-iad-04...</p></div>
+            <div class="flex items-start gap-gutter-sm"><span class="w-2 h-2 rounded-full bg-success mt-1.5 shrink-0" aria-hidden="true"></span><p class="tabular-nums" data-design-text-token="mono-sm"><span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">[14:02:13]</span> Repository acme/core-api@main connected.</p></div>
+            <div class="flex items-start gap-gutter-sm"><span class="w-2 h-2 rounded-full bg-success mt-1.5 shrink-0" aria-hidden="true"></span><p class="tabular-nums" data-design-text-token="mono-sm"><span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">[14:02:21]</span> Indexed 312 TypeScript files (Pinecone namespace: core-api).</p></div>
+            <div class="flex items-start gap-gutter-sm"><span class="w-2 h-2 rounded-full bg-success mt-1.5 shrink-0" aria-hidden="true"></span><p class="tabular-nums" data-design-text-token="mono-sm"><span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">[14:02:34]</span> Implementation plan approved: 3 files to create/modify.</p></div>
+            <div class="flex items-start gap-gutter-sm"><span class="w-2 h-2 rounded-full bg-success mt-1.5 shrink-0" aria-hidden="true"></span><p class="tabular-nums" data-design-text-token="mono-sm"><span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">[14:02:41]</span> Created src/middleware/rateLimit.ts (+64 lines).</p></div>
+            <div class="flex items-start gap-gutter-sm"><span class="w-2 h-2 rounded-full bg-warning mt-1.5 shrink-0" aria-hidden="true"></span><p class="text-warning tabular-nums" data-design-text-token="mono-sm"><span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">[14:02:52]</span> Writing integration specs in tests/rateLimit.test.ts...</p></div>
+          </div>
+
+          <!-- Panel 2: File Changes -->
+          <div role="tabpanel" id="panel-changes" aria-labelledby="tab-changes" tabindex="0" hidden class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
+            <div class="lg:col-span-4 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
+              <div class="px-gutter-md py-gutter-sm rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high flex items-center justify-between">
+                <span class="font-mono text-mono-xs text-light-on-surface dark:text-dark-on-surface" data-design-text-token="mono-xs">src/middleware/rateLimit.ts</span>
+                <span class="font-mono text-mono-xs tabular-nums text-success" data-design-text-token="mono-xs">+64</span>
+              </div>
+              <div class="px-gutter-md py-gutter-sm rounded-sm flex items-center justify-between">
+                <span class="font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="mono-xs">src/routes/auth.ts</span>
+                <span class="font-mono text-mono-xs tabular-nums text-success" data-design-text-token="mono-xs">+4 -1</span>
+              </div>
+              <div class="px-gutter-md py-gutter-sm rounded-sm flex items-center justify-between">
+                <span class="font-mono text-mono-xs text-light-on-surface-variant dark:text-dark-on-surface-variant" data-design-text-token="mono-xs">tests/rateLimit.test.ts</span>
+                <span class="font-mono text-mono-xs tabular-nums text-success" data-design-text-token="mono-xs">+48</span>
+              </div>
+            </div>
+            <div class="lg:col-span-8 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg font-mono text-mono-xs overflow-x-auto">
+              <pre class="text-light-on-surface dark:text-dark-on-surface leading-relaxed"><code>+ export async function slidingWindowLimiter(req: Request, res: Response, next: NextFunction) {
++   const key = `rl:auth:${req.ip}:${req.headers[&#39;x-tenant-id&#39;] ?? &#39;public&#39;}`;
++   const now = Date.now();
++   const count = await redis.eval(SLIDING_WINDOW_LUA, 1, key, now, 60_000, 20);
++   if (Number(count) &gt; 20) {
++     res.setHeader(&#39;Retry-After&#39;, &#39;60&#39;);
++     return res.status(429).json({ error: &#39;rate_limit_exceeded&#39; });
++   }
++   return next();
++ }</code></pre>
+            </div>
+          </div>
+
+          <!-- Panel 3: Test Results -->
+          <div role="tabpanel" id="panel-tests" aria-labelledby="tab-tests" tabindex="0" hidden class="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-sm font-mono text-mono-sm">
+            <div class="flex items-center justify-between pb-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant">
+              <span class="text-light-on-surface dark:text-dark-on-surface" data-design-text-token="mono-sm">pnpm vitest run tests/rateLimit.test.ts</span>
+              <span class="text-success tabular-nums" data-design-text-token="mono-xs">14 passed · 2 running</span>
+            </div>
+            <div class="flex items-center justify-between"><span class="text-success" data-design-text-token="mono-xs">✓ allows 20 requests within 60s window</span><span class="text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-xs">14ms</span></div>
+            <div class="flex items-center justify-between"><span class="text-success" data-design-text-token="mono-xs">✓ returns 429 and Retry-After header on 21st request</span><span class="text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-xs">21ms</span></div>
+            <div class="flex items-center justify-between"><span class="text-warning" data-design-text-token="mono-xs">⋯ isolates counters across distinct tenant headers</span><span class="text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-xs">running</span></div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script>
+    function switchTaskTab(name) {
+      const tabs = ['terminal', 'changes', 'tests'];
+      tabs.forEach((t) => {
+        const btn = document.getElementById('tab-' + t);
+        const panel = document.getElementById('panel-' + t);
+        const active = t === name;
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        btn.setAttribute('tabindex', active ? '0' : '-1');
+        btn.classList.toggle('border-accent', active);
+        btn.classList.toggle('border-transparent', !active);
+        btn.classList.toggle('text-light-on-surface', active);
+        btn.classList.toggle('dark:text-dark-on-surface', active);
+        btn.classList.toggle('text-light-on-surface-variant', !active);
+        btn.classList.toggle('dark:text-dark-on-surface-variant', !active);
+        if (active) panel.removeAttribute('hidden');
+        else panel.setAttribute('hidden', '');
+      });
+    }
+  </script>
+
+
+</body></html>
