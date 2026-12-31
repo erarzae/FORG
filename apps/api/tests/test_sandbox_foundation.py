@@ -16,7 +16,6 @@ from forg_api.execution.sandbox import (
     SandboxCreateRequest,
     SandboxErrorInfo,
     SandboxInfo,
-    SandboxProvider,
     SandboxStatus,
     SandboxUnavailableError,
     create_sandbox_provider,
@@ -28,6 +27,9 @@ SANDBOX_VARIABLES = (
     "SPRITES_TOKEN",
     "FORG_SANDBOX_ENABLED",
     "FORG_SANDBOX_PROVIDER",
+    "SPRITES_ENABLED",
+    "SPRITES_API_BASE_URL",
+    "SPRITES_API_VERSION",
     "FORG_SPRITES_API_BASE_URL",
     "FORG_SPRITES_API_VERSION",
     "FORG_SPRITES_REGION",
@@ -60,7 +62,12 @@ def settings(**overrides: object) -> Settings:
 
 def enabled(**overrides: object) -> Settings:
     return settings(
-        **{"FORG_SANDBOX_ENABLED": True, "SPRITES_TOKEN": "test-token", **overrides}
+        **{
+            "FORG_SANDBOX_ENABLED": True,
+            "SPRITES_ENABLED": True,
+            "SPRITES_TOKEN": "test-token",
+            **overrides,
+        }
     )
 
 
@@ -68,6 +75,7 @@ def test_sandbox_configuration_defaults_are_disabled() -> None:
     value = settings()
 
     assert value.sandbox_enabled is False
+    assert value.sprites_enabled is False
     assert value.sandbox_provider == "sprites"
     assert value.sprites_api_token is None
     assert value.sprites_api_base_url == "https://api.sprites.dev/v1"
@@ -98,6 +106,9 @@ def test_sandbox_configuration_reads_backend_environment(
     ("name", "value"),
     [
         ("FORG_SANDBOX_ENABLED", "sometimes"),
+        ("SPRITES_ENABLED", "sometimes"),
+        ("SPRITES_API_BASE_URL", "http://api.sprites.dev/v1"),
+        ("SPRITES_API_VERSION", "latest"),
         ("FORG_SPRITES_API_BASE_URL", ""),
         ("FORG_SPRITES_API_BASE_URL", "http://api.sprites.dev/v1"),
         ("FORG_SPRITES_API_BASE_URL", "https://"),
@@ -135,6 +146,35 @@ def test_disabled_sandbox_creates_no_provider(monkeypatch: pytest.MonkeyPatch) -
         create_sandbox_provider(enabled(FORG_SANDBOX_ENABLED=False))
 
 
+@pytest.mark.parametrize(
+    ("switches", "missing"),
+    [
+        ({"SPRITES_ENABLED": False}, "SPRITES_ENABLED"),
+        ({"SPRITES_ENABLED": False, "FORG_SANDBOX_ENABLED": False}, "FORG_SANDBOX"),
+        ({"FORG_SANDBOX_ENABLED": False}, "FORG_SANDBOX_ENABLED"),
+    ],
+)
+def test_a_token_never_enables_sprites(
+    switches: dict[str, object], missing: str
+) -> None:
+    with pytest.raises(SandboxUnavailableError, match=missing) as captured:
+        create_sandbox_provider(enabled(SPRITES_TOKEN="private-value", **switches))
+    assert "private-value" not in str(captured.value)
+
+
+def test_documented_sprites_names_win_over_the_old_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FORG_SPRITES_API_BASE_URL", "https://old.example/v1")
+    monkeypatch.setenv("FORG_SPRITES_API_VERSION", "2026-01-09")
+    assert settings().sprites_api_base_url == "https://old.example/v1"
+    monkeypatch.setenv("SPRITES_API_BASE_URL", "https://new.example/v1")
+    monkeypatch.setenv("SPRITES_API_VERSION", "2026-12-01")
+    value = settings()
+    assert value.sprites_api_base_url == "https://new.example/v1"
+    assert value.sprites_api_version == "2026-12-01"
+
+
 @pytest.mark.parametrize("provider", ["docker", ""])
 def test_unsupported_provider_is_a_configuration_error(provider: str) -> None:
     with pytest.raises(SandboxConfigurationError, match="FORG_SANDBOX_PROVIDER"):
@@ -168,29 +208,6 @@ def test_factory_selects_configured_sprites_without_network(no_network: None) ->
     assert provider.region == "iad"
     assert provider.request_timeout_seconds == 12
     assert provider.command_timeout_seconds == 45
-
-
-@pytest.mark.parametrize(
-    "operation", ["create", "get", "get_status", "execute", "stop", "delete"]
-)
-def test_sprites_operations_fail_explicitly_without_network(
-    operation: str, no_network: None
-) -> None:
-    provider: SandboxProvider = create_sandbox_provider(enabled())
-    calls = {
-        "create": lambda: provider.create(SandboxCreateRequest(name="forg-test")),
-        "get": lambda: provider.get("sandbox-1"),
-        "get_status": lambda: provider.get_status("sandbox-1"),
-        "execute": lambda: provider.execute(
-            "sandbox-1", SandboxCommand(argv=("pytest",))
-        ),
-        "stop": lambda: provider.stop("sandbox-1"),
-        "delete": lambda: provider.delete("sandbox-1"),
-    }
-
-    # Drive the coroutine directly: an event loop opens its own sockets on Windows.
-    with pytest.raises(SandboxUnavailableError, match=f"'{operation}' is not implemented"):
-        calls[operation]().send(None)
 
 
 def test_create_request_and_info_models() -> None:

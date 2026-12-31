@@ -1,3 +1,4 @@
+from forg_api.agent.state import TaskStatus
 from forg_api.execution.models import ExecutionState
 
 
@@ -44,6 +45,34 @@ VALID_EXECUTION_TRANSITIONS: dict[ExecutionState, set[ExecutionState]] = {
     ExecutionState.CANCELLED: set(),
     ExecutionState.CLEANUP_FAILED: set(),
 }
+
+
+def task_status_of(
+    state: ExecutionState, *, verified: bool, cancellation_requested: bool
+) -> TaskStatus | None:
+    """What the task of a coding execution is in while the execution is in ``state``.
+
+    None leaves the task as it is: one that is being stopped still occupies its task.
+    """
+    match state:
+        case (
+            ExecutionState.ACCEPTED
+            | ExecutionState.PROVISIONING
+            | ExecutionState.PREPARING
+            | ExecutionState.RUNNING
+        ):
+            return TaskStatus.EXECUTING
+        case ExecutionState.VERIFYING:
+            return TaskStatus.TESTING
+        case ExecutionState.CANCELLING:
+            return None
+        case ExecutionState.SUCCEEDED:
+            # Changes whose behavior nothing tested complete no task. It stays open.
+            return TaskStatus.COMPLETED if verified else TaskStatus.PLANNING
+        case ExecutionState.CANCELLED:
+            return TaskStatus.CANCELLED
+        case _:
+            return TaskStatus.CANCELLED if cancellation_requested else TaskStatus.FAILED
 
 
 class InvalidExecutionTransitionError(ValueError):

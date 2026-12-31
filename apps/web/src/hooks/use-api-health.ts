@@ -1,13 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getApiHealth } from "@/lib/api/client";
+import { getApiHealth, type ApiHealth } from "@/lib/api/client";
 
 export type ApiConnectionState = "checking" | "connected" | "disconnected";
 
-type ApiHealthState = {
+export type ApiHealthState = {
   connection: ApiConnectionState;
   error: string | null;
+  // Null while unknown.
+  agentRuntime: ApiHealth["agent_runtime"] | null;
+  planner: ApiHealth["planner"] | null;
 };
 
 const CHECK_INTERVAL_MS = 15_000;
@@ -17,6 +20,8 @@ export function useApiHealth(): ApiHealthState {
   const [state, setState] = useState<ApiHealthState>({
     connection: "checking",
     error: null,
+    agentRuntime: null,
+    planner: null,
   });
 
   useEffect(() => {
@@ -35,18 +40,25 @@ export function useApiHealth(): ApiHealthState {
         REQUEST_TIMEOUT_MS,
       );
 
-      setState({ connection: "checking", error: null });
-
+      // Keep the last result during a check, so the status does not flicker and
+      // screen readers do not announce it every 15 seconds.
       try {
-        await getApiHealth(controller.signal);
+        const health = await getApiHealth(controller.signal);
         if (!controller.signal.aborted) {
-          setState({ connection: "connected", error: null });
+          setState({
+            connection: "connected",
+            error: null,
+            agentRuntime: health.agent_runtime,
+            planner: health.planner,
+          });
         }
       } catch (error) {
         if (timedOut) {
           setState({
             connection: "disconnected",
             error: "The FORG API health check timed out.",
+            agentRuntime: null,
+            planner: null,
           });
         } else if (!controller.signal.aborted) {
           setState({
@@ -55,6 +67,8 @@ export function useApiHealth(): ApiHealthState {
               error instanceof Error
                 ? error.message
                 : "Unable to reach the FORG API.",
+            agentRuntime: null,
+            planner: null,
           });
         }
       } finally {

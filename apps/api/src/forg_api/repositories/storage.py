@@ -8,11 +8,16 @@ import stat
 import struct
 from threading import Lock
 import time
+from collections.abc import Callable, Iterable
 from typing import BinaryIO, Protocol
 from uuid import uuid4
 import zipfile
 
-from forg_api.repository_inspection.workspace import validate_workspace_relative_path
+from forg_api.core.config import Settings
+from forg_api.repository_inspection.workspace import (
+    local_path,
+    validate_workspace_relative_path,
+)
 
 
 if os.name == "nt":
@@ -75,6 +80,42 @@ class RepositoryStorageQuotaError(RepositoryStorageError):
     pass
 
 
+class OwnerStorageQuotaError(RepositoryStorageQuotaError):
+    """One account's share is used up, not the storage as a whole."""
+
+
+def snapshot_tree_digest(entries: list[tuple[str, str, str | None]]) -> str:
+    """Hash ``("D", path, None)`` and ``("F", path, sha256)`` entries, in any order."""
+    digest = hashlib.sha256()
+    digest.update(SNAPSHOT_DIGEST_DOMAIN)
+    for kind, relative, content_digest in sorted(entries, key=lambda entry: entry[1]):
+        path_bytes = relative.encode("utf-8")
+        digest.update(kind.encode("ascii"))
+        digest.update(len(path_bytes).to_bytes(4, "big"))
+        digest.update(path_bytes)
+        if content_digest is not None:
+            digest.update(bytes.fromhex(content_digest))
+    return digest.hexdigest()
+
+
+def open_snapshot_storage(settings: Settings) -> "LocalRepositorySnapshotStorage":
+    """Open the configured snapshot storage."""
+    return LocalRepositorySnapshotStorage(
+        settings.repository_storage_root,
+        application_source_root=Path(__file__).resolve().parents[2],
+        workspace_root=settings.repository_workspace_root,
+        max_upload_bytes=settings.repository_upload_max_bytes,
+        max_extracted_bytes=settings.repository_extracted_max_bytes,
+        max_files=settings.repository_max_files,
+        max_compression_ratio=settings.repository_max_compression_ratio,
+        max_storage_bytes=settings.repository_storage_max_bytes,
+        max_snapshots=settings.repository_storage_max_snapshots,
+        max_staging_bytes=settings.repository_staging_max_bytes,
+        max_central_directory_bytes=settings.repository_max_central_directory_bytes,
+        stale_artifact_seconds=settings.repository_stale_artifact_seconds,
+    )
+
+
 class RepositorySnapshotStorage(Protocol):
     def store_zip_snapshot(
         self, repository_id: str, archive: bytes | BinaryIO
@@ -119,7 +160,7 @@ class LocalRepositorySnapshotStorage:
         self.root = configured_root.resolve()
         source = Path(application_source_root).expanduser().resolve()
         workspace = (
-            Path(workspace_root).expanduser().resolve()
+            local_path(workspace_root).expanduser().resolve()
             if workspace_root
             else None
         )
@@ -173,9 +214,18 @@ class LocalRepositorySnapshotStorage:
             raise RepositoryStorageError("Invalid repository storage identity.")
         return repository_id
 
+    def snapshots_size(self, storage_refs: Iterable[str]) -> int:
+        """What these snapshots take up. One that is already gone takes up nothing."""
+        paths = (self.root / self._repository_id(item) for item in storage_refs)
+        return sum(self._tree_size(path) for path in paths if path.is_dir())
+
     def store_zip_snapshot(
-        self, repository_id: str, archive: bytes | BinaryIO
+        self,
+        repository_id: str,
+        archive: bytes | BinaryIO,
+        admit: Callable[[int], None] | None = None,
     ) -> tuple[str, str]:
+        """Unpack and keep an archive. ``admit`` gets its size and can refuse it by raising."""
         repository_id = self._repository_id(repository_id)
         archive_stream, should_close = self._archive_stream(archive)
         archive_stream.seek(0, os.SEEK_END)
@@ -221,6 +271,8 @@ class LocalRepositorySnapshotStorage:
                 )
                 self._make_read_only(stage)
                 stage_size = self._tree_size(stage)
+                if admit is not None:
+                    admit(stage_size)
                 usage, snapshot_count = self._snapshot_usage()
                 if snapshot_count >= self.max_snapshots:
                     raise RepositoryStorageQuotaError(
@@ -735,17 +787,7 @@ class LocalRepositorySnapshotStorage:
                             )
                         file_hash.update(chunk)
                 entries.append(("F", relative, file_hash.hexdigest()))
-        entries.sort(key=lambda entry: entry[1])
-        digest = hashlib.sha256()
-        digest.update(SNAPSHOT_DIGEST_DOMAIN)
-        for kind, relative, content_digest in entries:
-            path_bytes = relative.encode("utf-8")
-            digest.update(kind.encode("ascii"))
-            digest.update(len(path_bytes).to_bytes(4, "big"))
-            digest.update(path_bytes)
-            if content_digest is not None:
-                digest.update(bytes.fromhex(content_digest))
-        return digest.hexdigest()
+        return snapshot_tree_digest(entries)
 
     @staticmethod
     def _validate_local_header(

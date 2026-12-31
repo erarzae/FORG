@@ -128,6 +128,9 @@ class _DeadlineSocket:
         return io.TextIOWrapper(buffer, encoding, errors, newline)
 
     def settimeout(self, value: float | None) -> None:
+        if self._raw_closed:
+            # The response closes its connection as soon as its last byte has been read.
+            return
         if value is not None and self._deadline is not None:
             remaining = self._deadline - time.monotonic()
             if remaining <= 0:
@@ -256,13 +259,20 @@ class GitHubRedirectHandler(HTTPRedirectHandler):
 
 
 class GitHubPublicClient:
-    """Unauthenticated public-repository adapter using only GitHub HTTPS APIs."""
+    """Repository adapter using only GitHub HTTPS APIs.
+
+    Without a token it reads only public repositories. The GitHub App passes one that can
+    read a single repository.
+    """
 
     OWNER_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
     REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 
-    def __init__(self, timeout_seconds: float = 10.0) -> None:
+    _token: str | None = None
+
+    def __init__(self, timeout_seconds: float = 10.0, token: str | None = None) -> None:
         self.timeout_seconds = timeout_seconds
+        self._token = token
         self._opener = build_opener(
             GitHubRedirectHandler(),
             _DeadlineHTTPHandler(),
@@ -314,6 +324,16 @@ class GitHubPublicClient:
             raise GitHubIntakeError("invalid_github_reference", "Invalid GitHub owner or repository.")
         return owner, name
 
+    def find_user(self, login: str) -> tuple[str, str]:
+        """Return the permanent ID and current username of a person on GitHub."""
+        user = self._json(f"https://api.github.com/users/{quote(login, safe='')}")
+        number, name = user.get("id"), user.get("login")
+        if user.get("type") != "User" or type(number) is not int or not isinstance(name, str):
+            raise GitHubIntakeError(
+                "github_user_unavailable", "This is not a person's GitHub account.", 422
+            )
+        return str(number), name
+
     def resolve_and_download(
         self,
         owner: str,
@@ -321,8 +341,13 @@ class GitHubPublicClient:
         branch: str | None,
         max_archive_bytes: int,
     ) -> tuple[str, str, bytes]:
+        selected_branch, sha = self.resolve(owner, name, branch)
+        return selected_branch, sha, self.download(owner, name, sha, max_archive_bytes)
+
+    def resolve(self, owner: str, name: str, branch: str | None) -> tuple[str, str]:
+        """Return the branch, or the default one, and its current commit."""
         repository = self._json(f"https://api.github.com/repos/{owner}/{name}")
-        if repository.get("private") is True:
+        if repository.get("private") is True and self._token is None:
             raise GitHubIntakeError(
                 "github_private_unsupported",
                 "Private GitHub repositories require authenticated access, which is not configured.",
@@ -349,11 +374,13 @@ class GitHubPublicClient:
             raise GitHubIntakeError(
                 "github_commit_unavailable", "GitHub did not return a valid commit SHA.", 502
             )
-        archive = self._bytes(
+        return selected_branch, sha.lower()
+
+    def download(self, owner: str, name: str, sha: str, max_archive_bytes: int) -> bytes:
+        return self._bytes(
             f"https://api.github.com/repos/{owner}/{name}/zipball/{sha}",
             max_archive_bytes,
         )
-        return selected_branch, sha.lower(), archive
 
     def _json(self, url: str) -> dict[str, Any]:
         data = self._bytes(url, 1024 * 1024, accept="application/vnd.github+json")
@@ -437,6 +464,9 @@ class GitHubPublicClient:
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )
+        if self._token is not None:
+            # GitHub redirects downloads to an address that must not get the token.
+            request.add_unredirected_header("Authorization", f"Bearer {self._token}")
         deadline_token = _ACTIVE_DEADLINE.set(deadline)
         try:
             try:
@@ -503,7 +533,7 @@ class GitHubPublicClient:
                     if error.code == 404:
                         raise GitHubIntakeError(
                             "github_not_found",
-                            "GitHub repository or branch was not found.",
+                            "This was not found on GitHub.",
                             404,
                         ) from error
                     raise GitHubIntakeError(

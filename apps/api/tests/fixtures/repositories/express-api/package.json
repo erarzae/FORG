@@ -1,0 +1,7 @@
+{
+  "name": "synthetic-express",
+  "private": true,
+  "main": "./app.js",
+  "scripts": { "start": "node app.js", "test": "node --test" },
+  "dependencies": { "express": "^5.0.0" }
+}

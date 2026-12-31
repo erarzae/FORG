@@ -1,0 +1,1 @@
+{ "name": "synthetic-failing", "private": true, "scripts": { "test": "node --test" } }

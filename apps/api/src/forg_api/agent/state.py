@@ -30,5 +30,10 @@ VALID_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
 }
 
 
+# What a verified, failed, or interrupted execution leaves behind may be tried again with a
+# new approval, which only creating that execution does. A cancelled task is final.
+RETRYABLE_STATES = {TaskStatus.COMPLETED, TaskStatus.FAILED}
+
+
 def can_transition(current: TaskStatus, target: TaskStatus) -> bool:
     return target in VALID_TRANSITIONS[current]

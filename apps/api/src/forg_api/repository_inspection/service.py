@@ -1,11 +1,18 @@
-import json
 import re
 from collections import Counter
 
+from forg_api.repository_inspection.ecosystems import (
+    RepositoryFiles,
+    RepositoryProfile,
+    detect,
+    visible,
+)
 from forg_api.repository_inspection.models import InspectedSourceFile, RepositoryInspection
 from forg_api.repository_inspection.workspace import ReadOnlyWorkspace
 
 MAX_FILE_BYTES = 128_000
+# Manifests are read whole to understand them; only names from them are kept.
+MAX_PROJECT_FILE_BYTES = 1_000_000
 MAX_TOTAL_SOURCE_BYTES = 36_000
 MAX_CONTEXT_FILES = 24
 MAX_STRUCTURE_ENTRIES = 240
@@ -150,22 +157,20 @@ class RepositoryInspectionService:
                 manifest_text[path] = sanitized
 
         structure = self._structure(paths)
+        profile = self._profile(paths)
         return RepositoryInspection(
             workspace_name=self.workspace.workspace_name,
             repository_id=self.workspace.repository_id,
             detected_languages=languages,
-            frameworks=self._detect_frameworks(
-                languages, manifests, list(manifest_text.values()), paths
-            ),
+            frameworks=self._frameworks(profile, languages, manifest_text),
             dependency_manifests=manifests[:100],
             structure=structure,
             important_files=important[:60],
             inspected_source_files=inspected_sources,
             test_files=tests[:100],
-            test_commands=self._detect_test_commands(
-                manifests, manifest_text, languages, tests
-            ),
+            test_commands=self._test_commands(profile, manifests),
             file_count=len(paths),
+            profile=profile,
         )
 
     @staticmethod
@@ -237,61 +242,50 @@ class RepositoryInspectionService:
             entries.update("/".join(parts[:index]) + "/" for index in range(1, len(parts)))
         return sorted(entries, key=str.lower)[:MAX_STRUCTURE_ENTRIES]
 
-    @staticmethod
-    def _detect_frameworks(
-        languages: list[str],
-        manifests: list[str],
-        manifest_text: list[str],
-        paths: list[str],
-    ) -> list[str]:
-        haystack = "\n".join([*manifests, *manifest_text, *paths]).lower()
-        checks = [
-            ("FastAPI", "fastapi" in haystack),
-            ("Django", "django" in haystack),
-            ("Flask", "flask" in haystack),
-            ("React", "react" in haystack),
-            ("Next.js", "next" in haystack and ("package.json" in haystack or "next.config" in haystack)),
-            ("Vue", "vue" in haystack),
-            ("Angular", "@angular" in haystack or "angular.json" in haystack),
-            ("Svelte", "svelte" in haystack),
-            ("Express", "express" in haystack),
-            ("Spring", "spring" in haystack),
-            ("Rails", "rails" in haystack),
-            ("Laravel", "laravel" in haystack),
-        ]
-        detected = [name for name, found in checks if found]
-        if "TypeScript" in languages:
-            detected.append("TypeScript")
-        return detected[:20]
+    def _profile(self, paths: list[str]) -> RepositoryProfile:
+        known = set(paths)
+        return detect(
+            RepositoryFiles(
+                visible(paths),
+                lambda path: self.workspace.read_text(path, MAX_PROJECT_FILE_BYTES),
+                getattr(self.workspace, "contains", known.__contains__),
+            )
+        )
 
     @staticmethod
-    def _detect_test_commands(
-        manifests: list[str],
-        manifest_text: dict[str, str],
-        languages: list[str],
-        tests: list[str],
+    def _frameworks(
+        profile: RepositoryProfile, languages: list[str], manifest_text: dict[str, str]
     ) -> list[str]:
-        commands: list[str] = []
-        for path, text in manifest_text.items():
-            if path.rsplit("/", 1)[-1].lower() != "package.json":
-                continue
-            try:
-                scripts = json.loads(text).get("scripts", {})
-            except (json.JSONDecodeError, AttributeError, TypeError):
-                scripts = {}
-            if isinstance(scripts, dict) and "test" in scripts:
-                commands.append("npm test")
-            if isinstance(scripts, dict) and "test:ci" in scripts:
-                commands.append("npm run test:ci")
-        all_manifest_text = "\n".join(manifest_text.values()).lower()
-        if "pytest" in all_manifest_text or any(path.endswith(".py") for path in tests):
-            commands.append("pytest")
-        if "go.mod" in manifests or "Go" in languages:
-            commands.append("go test ./...")
-        if any(path.lower().endswith("cargo.toml") for path in manifests):
-            commands.append("cargo test")
-        if any(path.lower().endswith("pom.xml") for path in manifests):
-            commands.append("mvn test")
-        if any(path.lower().endswith(("build.gradle", "build.gradle.kts")) for path in manifests):
-            commands.append("gradle test")
+        found = [name for project in profile.projects for name in project.frameworks]
+        for file, word, name in (
+            ("pom.xml", "spring", "Spring"),
+            ("build.gradle", "spring", "Spring"),
+            ("gemfile", "rails", "Rails"),
+            ("composer.json", "laravel", "Laravel"),
+        ):
+            if any(p.lower().endswith(file) and word in t.lower() for p, t in manifest_text.items()):
+                found.append(name)
+        if "TypeScript" in languages:
+            found.append("TypeScript")
+        return list(dict.fromkeys(found))[:20]
+
+    @staticmethod
+    def _test_commands(profile: RepositoryProfile, manifests: list[str]) -> list[str]:
+        commands = []
+        for project in profile.projects:
+            place = "" if project.root == "." else f" (in {project.root})"
+            for check in project.checks:
+                if check.kind == "test":
+                    command = " ".join(check.argv)
+                    commands.append({"npm run test": "npm test"}.get(command, command) + place)
+        names = {path.rsplit("/", 1)[-1].lower() for path in manifests}
+        for file, command in (
+            ("go.mod", "go test ./..."),
+            ("cargo.toml", "cargo test"),
+            ("pom.xml", "mvn test"),
+            ("build.gradle", "gradle test"),
+            ("build.gradle.kts", "gradle test"),
+        ):
+            if file in names:
+                commands.append(command)
         return list(dict.fromkeys(commands))[:12]

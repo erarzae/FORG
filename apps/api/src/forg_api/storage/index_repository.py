@@ -86,6 +86,12 @@ class RepositoryIndexRepository:
         try:
             with connection_scope(self.database) as connection:
                 connection.execute("BEGIN IMMEDIATE")
+                if connection.execute(
+                    "SELECT 1 FROM tasks t JOIN repositories r ON r.id = t.repository_id "
+                    "WHERE t.id = ? AND r.deletion_requested_at IS NOT NULL",
+                    (task_id,),
+                ).fetchone():
+                    return False
                 current = connection.execute(
                     "SELECT * FROM repository_index_runs WHERE task_id = ?", (task_id,)
                 ).fetchone()
@@ -116,6 +122,9 @@ class RepositoryIndexRepository:
                 preserve_progress = bool(
                     current is not None
                     and current["completion_state"] != "complete"
+                    # Progress on another repository says nothing about this one.
+                    and current["project_id"] == project_id
+                    and current["repository_id"] == repository_id
                 )
                 old_queue: dict[tuple[str, str], sqlite3.Row] = {}
                 if preserve_progress:
@@ -254,6 +263,7 @@ class RepositoryIndexRepository:
         return cursor.rowcount == 1
 
     def owns_lease(self, task_id: str, lease_token: str) -> bool:
+        """Whether this worker may go on, which it may not for a suspended account."""
         now = datetime.now(timezone.utc).isoformat()
         with connection_scope(self.database) as connection:
             row = connection.execute(
@@ -261,6 +271,11 @@ class RepositoryIndexRepository:
                 SELECT 1 FROM repository_index_runs
                 WHERE task_id = ? AND status = 'running' AND lease_token = ?
                     AND lease_expires_at > ?
+                    AND NOT EXISTS (
+                        SELECT 1 FROM tasks t JOIN users u ON u.id = t.owner_user_id
+                        WHERE t.id = repository_index_runs.task_id
+                            AND u.status = 'suspended'
+                    )
                 """,
                 (task_id, lease_token, now),
             ).fetchone()

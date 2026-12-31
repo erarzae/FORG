@@ -1,11 +1,19 @@
 from hashlib import sha256
+import logging
+from math import isfinite
 import re
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 from forg_api.agent.models import RetrievalStatus
-from forg_api.knowledge.pinecone import PineconeKnowledge, ProjectContentCategory
+from forg_api.knowledge.pinecone import (
+    PineconeKnowledge,
+    ProjectContentCategory,
+    failure_log_detail,
+    failure_message,
+    project_identity,
+)
 from forg_api.repository_indexing.chunking import classify_path, chunk_text
 from forg_api.repository_inspection.service import MAX_FILE_BYTES, redact_source
 from forg_api.repository_inspection.workspace import (
@@ -13,6 +21,8 @@ from forg_api.repository_inspection.workspace import (
     ReadOnlyWorkspace,
     is_sensitive_path,
 )
+
+logger = logging.getLogger(__name__)
 
 MAX_RESULTS_PER_NAMESPACE = 5
 MAX_TOTAL_RESULTS = 8
@@ -45,61 +55,92 @@ class RepositoryRetrievalService:
     """Retrieve isolated Pinecone candidates, then validate them against disk."""
 
     def __init__(
-        self, workspace: ReadOnlyWorkspace | None, pinecone: PineconeKnowledge
+        self,
+        workspace: ReadOnlyWorkspace | None,
+        pinecone: PineconeKnowledge,
+        owner_id: str | None = None,
     ) -> None:
+        # The developer whose namespaces are searched. Without one, nothing is.
+        self.owner_id = owner_id
         self.workspace = workspace
         self.pinecone = pinecone
+
+    def for_workspace(
+        self, workspace: ReadOnlyWorkspace | None, owner_id: str
+    ) -> "RepositoryRetrievalService":
+        """Return a retriever limited to a workspace and to the owner of its task."""
+        return RepositoryRetrievalService(workspace, self.pinecone, owner_id)
 
     def retrieve(self, task_description: str) -> RetrievalResult:
         if not self.pinecone.enabled:
             return RetrievalResult(status="disabled", message="Retrieval is disabled.")
         if not self.pinecone.configured:
             return RetrievalResult(
-                status="unavailable", message="Retrieval is unavailable."
+                status="unavailable", message="Pinecone credentials are not configured."
             )
         if self.workspace is None:
+            logger.warning("Pinecone was not searched: no repository workspace is available.")
             return RetrievalResult(
-                status="unavailable", message="Repository workspace is unavailable."
+                status="unavailable",
+                message=(
+                    "Pinecone was not searched: this task has no repository, and "
+                    "FORG_WORKSPACE_ROOT is not set to a directory the API can open."
+                ),
             )
         repository_id = self.workspace.repository_id
         if not re.fullmatch(r"[0-9a-f]{32}", repository_id or ""):
             return RetrievalResult(
                 status="unavailable", message="Repository identity is invalid."
             )
+        owner_id = self.owner_id
+        if not owner_id:
+            return RetrievalResult(
+                status="unavailable", message="The owner of this task is not known."
+            )
         if not task_description.strip():
             return RetrievalResult(status="no_results", message="No relevant results.")
 
-        project_id = f"project-{repository_id}"
-        candidates: list[tuple[float, str, ProjectContentCategory, Any]] = []
-        provider_failed = False
+        project_id = project_identity(owner_id, repository_id)
+        candidates: list[tuple[float | None, str, ProjectContentCategory, Any]] = []
+        failure: str | None = None
         for namespace in SEARCH_NAMESPACES:
             try:
                 response = self.pinecone.search_project_documents(
                     namespace,
                     query=task_description,
+                    owner_id=owner_id,
                     project_id=project_id,
                     repository_id=repository_id,
                     top_k=MAX_RESULTS_PER_NAMESPACE,
                     timeout=RETRIEVAL_TIMEOUT_SECONDS,
                 )
                 for match in getattr(response, "matches", ()) or ():
-                    document_id = self._field(match, "id")
-                    score = self._field(match, "score")
+                    document_id = self._reserved_field(match, "id")
+                    score = self._reserved_field(match, "score")
                     if not isinstance(document_id, str) or not document_id:
                         continue
                     candidates.append(
                         (
-                            score if isinstance(score, (float, int)) else 0.0,
+                            score
+                            if isinstance(score, (float, int)) and isfinite(score)
+                            else None,
                             document_id,
                             namespace,
                             match,
                         )
                     )
-            except Exception:
+            except Exception as error:
                 # Provider exception text is deliberately not surfaced or logged.
-                provider_failed = True
+                failure = failure or failure_message(error)
+                logger.warning(
+                    "Pinecone search of %s failed (%s).",
+                    namespace,
+                    failure_log_detail(error),
+                )
 
-        candidates.sort(key=lambda item: item[0], reverse=True)
+        candidates.sort(
+            key=lambda item: 0.0 if item[0] is None else item[0], reverse=True
+        )
         evidence: list[RetrievedEvidence] = []
         seen_ids: set[tuple[str, str]] = set()
         context_parts: list[str] = [
@@ -116,6 +157,7 @@ class RepositoryRetrievalService:
                 match,
                 document_id=document_id,
                 namespace=namespace,
+                owner_id=owner_id,
                 project_id=project_id,
                 repository_id=repository_id,
             )
@@ -143,11 +185,17 @@ class RepositoryRetrievalService:
             seen_ids.add(key)
 
         if not evidence:
-            if provider_failed:
-                return RetrievalResult(
-                    status="unavailable", message="Retrieval is unavailable."
-                )
-            return RetrievalResult(status="no_results", message="No relevant results.")
+            if failure is not None:
+                return RetrievalResult(status="unavailable", message=failure)
+            return RetrievalResult(
+                status="no_results",
+                message=(
+                    "Pinecone returned excerpts, but none match the repository's current "
+                    "files. Index the repository again."
+                    if candidates
+                    else "Pinecone has no indexed content for this repository. Index it first."
+                ),
+            )
         return RetrievalResult(
             status="successful",
             context="".join(context_parts),
@@ -161,19 +209,21 @@ class RepositoryRetrievalService:
         *,
         document_id: str,
         namespace: ProjectContentCategory,
+        owner_id: str,
         project_id: str,
         repository_id: str,
     ) -> tuple[str, int, int, str] | None:
         if (
-            self._field(match, "project_id") != project_id
+            self._field(match, "owner_id") != owner_id
+            or self._field(match, "project_id") != project_id
             or self._field(match, "repository_id") != repository_id
             or self._field(match, "category") != namespace
         ):
             return None
         source_path = self._field(match, "source_path")
         content_hash = self._field(match, "content_hash")
-        start_line = self._field(match, "start_line")
-        end_line = self._field(match, "end_line")
+        start_line = self._line_number(self._field(match, "start_line"))
+        end_line = self._line_number(self._field(match, "end_line"))
         indexed_content = self._field(match, "content")
         if (
             not isinstance(source_path, str)
@@ -181,11 +231,8 @@ class RepositoryRetrievalService:
             or is_sensitive_path(source_path)
             or not isinstance(content_hash, str)
             or not re.fullmatch(r"[0-9a-f]{64}", content_hash)
-            or not isinstance(start_line, int)
-            or isinstance(start_line, bool)
-            or not isinstance(end_line, int)
-            or isinstance(end_line, bool)
-            or start_line < 1
+            or start_line is None
+            or end_line is None
             or end_line < start_line
             or not isinstance(indexed_content, str)
             or not indexed_content
@@ -220,6 +267,24 @@ class RepositoryRetrievalService:
             ):
                 return source_path, start_line, end_line, chunk.content
         return None
+
+    @classmethod
+    def _reserved_field(cls, match: Any, name: str) -> Any:
+        """Read a match's ID or score, which SDK documents store as _id and _score."""
+        value = cls._field(match, f"_{name}")
+        return cls._field(match, name) if value is None else value
+
+    @staticmethod
+    def _line_number(value: Any) -> int | None:
+        """Return a positive line number, or None if the value is not exactly one.
+
+        Pinecone returns every number as a float, so line 5 arrives as 5.0.
+        """
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            return None
+        return value
 
     @staticmethod
     def _field(value: Any, name: str) -> Any:

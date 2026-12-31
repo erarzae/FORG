@@ -14,6 +14,8 @@ class TaskCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     description: Annotated[str, Field(min_length=1, max_length=10_000)]
+    # One of the caller's saved repository snapshots.
+    repository_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
 
     @field_validator("description", mode="before")
     @classmethod
@@ -40,6 +42,27 @@ class Task(BaseModel):
 class TaskList(BaseModel):
     items: list[Task]
     total: int
+
+
+class BulkDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_ids: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=64)]],
+        Field(min_length=1, max_length=100),
+    ]
+
+
+class KeptTask(BaseModel):
+    task_id: str
+    reason: str
+
+
+class BulkDeleteResult(BaseModel):
+    """Which of the requested tasks were deleted, and why the others were not."""
+
+    deleted: list[str]
+    kept: list[KeptTask]
 
 
 class PlanRequest(BaseModel):
@@ -144,8 +167,30 @@ class TaskPlan(BaseModel):
         return self
 
 
+class RetrievedSource(BaseModel):
+    """Where one verified Pinecone excerpt came from; its text is not kept."""
+
+    namespace: Literal["project-code", "project-docs"]
+    source_path: str
+    start_line: int
+    end_line: int
+    score: float | None = None
+
+
+class PlanningContext(BaseModel):
+    """The repository context that was actually given to the planner."""
+
+    sources: list[RetrievedSource] = Field(default_factory=list)
+    inspection_supplied: bool = False
+    caller_context_supplied: bool = False
+    # Why Pinecone contributed nothing. None if it did, or if this was not recorded.
+    retrieval_message: str | None = None
+
+
 class TaskPlanResponse(BaseModel):
     task_id: str
     status: TaskStatus
     plan: TaskPlan
     retrieval_status: RetrievalStatus | None = None
+    # None for plans made before this was recorded.
+    context: PlanningContext | None = None

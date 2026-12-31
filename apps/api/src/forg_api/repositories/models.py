@@ -5,6 +5,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+Visibility = Literal["public", "private", "internal"]
+
+
 class RepositorySourceType(StrEnum):
     GITHUB = "github"
     ZIP = "zip"
@@ -14,6 +17,14 @@ class RepositoryValidationStatus(StrEnum):
     VALIDATING = "validating"
     VALIDATED = "validated"
     FAILED = "failed"
+
+
+class GitHubOrigin(BaseModel):
+    """The GitHub repository that the App read, by IDs that survive a rename."""
+
+    installation_id: int
+    repository_id: int
+    visibility: Visibility
 
 
 class RepositoryRecord(BaseModel):
@@ -34,6 +45,14 @@ class RepositoryRecord(BaseModel):
     updated_at: datetime
     safe_error_code: str | None = None
     safe_error_message: str | None = None
+    # The FORG account. "owner" above is the GitHub account in the repository's name.
+    owner_user_id: str | None = None
+    # Only for snapshots made through the GitHub App.
+    github_installation_id: int | None = None
+    github_repository_id: int | None = None
+    visibility: Visibility | None = None
+    # Set once its owner deletes it. It cannot be used from then on.
+    deletion_requested_at: datetime | None = None
 
 
 class RepositoryResponse(BaseModel):
@@ -51,10 +70,15 @@ class RepositoryResponse(BaseModel):
     updated_at: datetime
     safe_error_code: str | None = None
     safe_error_message: str | None = None
+    github_installation_id: int | None = None
+    github_repository_id: int | None = None
+    visibility: Visibility | None = None
+    # Its deletion was asked for but is not finished. Asking again continues it.
+    deletion_requested_at: datetime | None = None
 
     @classmethod
     def from_record(cls, record: RepositoryRecord) -> "RepositoryResponse":
-        return cls(**record.model_dump(exclude={"storage_ref"}))
+        return cls(**record.model_dump(exclude={"storage_ref", "owner_user_id"}))
 
 
 class RepositoryList(BaseModel):

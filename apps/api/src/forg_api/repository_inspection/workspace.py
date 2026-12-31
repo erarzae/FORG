@@ -1,6 +1,7 @@
 from collections.abc import Iterable, Iterator
 import hashlib
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import platform
 import re
 from typing import Protocol
 
@@ -166,12 +167,43 @@ def is_sensitive_path(relative_path: str) -> bool:
     return bool(name_parts & SENSITIVE_NAME_PARTS)
 
 
+def running_in_wsl() -> bool:
+    """Whether this process runs in WSL, where Windows drives are under ``/mnt``."""
+    return platform.system() == "Linux" and "microsoft" in platform.release().lower()
+
+
+def local_path(configured: str | Path) -> Path:
+    """Return a configured path as this process must open it.
+
+    One ``.env`` serves an API started from Windows or from WSL, but WSL would read
+    ``C:/project`` as a relative path. There it means ``/mnt/c/project``.
+    """
+    if running_in_wsl():
+        windows = PureWindowsPath(configured)
+        if re.fullmatch(r"[A-Za-z]:", windows.drive) and windows.root:
+            return Path("/mnt", windows.drive[0].lower(), *windows.parts[1:])
+    return Path(configured)
+
+
+def _identity_path(resolved: Path) -> str:
+    """Name a directory the same way from Windows and from WSL.
+
+    The identity selects the repository's index records, so it must not depend on
+    which of the two the API was started from.
+    """
+    if running_in_wsl():
+        match = re.fullmatch(r"/mnt/([a-z])(/.*)?", resolved.as_posix())
+        if match:
+            return str(PureWindowsPath(f"{match[1]}:{match[2] or '/'}"))
+    return str(resolved)
+
+
 class LocalReadOnlyWorkspace:
     """Read-only adapter pinned to one trusted, server-configured workspace root."""
 
     def __init__(self, root: str | Path, max_entries: int = 5_000) -> None:
         try:
-            resolved_root = Path(root).expanduser().resolve(strict=True)
+            resolved_root = local_path(root).expanduser().resolve(strict=True)
         except (OSError, RuntimeError) as error:
             raise ValueError("The configured workspace is unavailable.") from error
         if not resolved_root.is_dir():
@@ -181,7 +213,7 @@ class LocalReadOnlyWorkspace:
         self._max_entries = max_entries
         self._enumeration_truncated = False
         self._repository_id = hashlib.sha256(
-            str(resolved_root).casefold().encode("utf-8")
+            _identity_path(resolved_root).casefold().encode("utf-8")
         ).hexdigest()[:32]
 
     @property
@@ -240,6 +272,18 @@ class LocalReadOnlyWorkspace:
                 except (OSError, ValueError, RuntimeError):
                     continue
         self._enumeration_truncated = truncated or bool(pending)
+
+    def contains(self, relative_path: str) -> bool:
+        """Whether this is a file, also in folders that are not listed."""
+        candidate = self._root
+        try:
+            for part in validate_workspace_relative_path(relative_path).parts:
+                candidate = candidate / part
+                if candidate.is_symlink():
+                    return False
+            return candidate.is_file()
+        except (OSError, ValueError):
+            return False
 
     def read_text(self, relative_path: str, max_bytes: int) -> str | None:
         posix_path = validate_workspace_relative_path(relative_path)

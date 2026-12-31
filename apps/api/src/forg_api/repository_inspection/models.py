@@ -1,5 +1,7 @@
 from pydantic import BaseModel, ConfigDict, Field
 
+from forg_api.repository_inspection.ecosystems import RepositoryProfile
+
 
 class InspectedSourceFile(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -24,6 +26,8 @@ class RepositoryInspection(BaseModel):
     test_files: list[str] = Field(default_factory=list)
     test_commands: list[str] = Field(default_factory=list)
     file_count: int = 0
+    # Missing from inspections made before FORG recognised projects.
+    profile: RepositoryProfile | None = None
 
     def to_planner_context(self) -> str:
         lines = [
@@ -33,6 +37,8 @@ class RepositoryInspection(BaseModel):
             "Frameworks: " + (", ".join(self.frameworks) or "not detected"),
             "Dependency manifests: "
             + (", ".join(self.dependency_manifests) or "none detected"),
+            "Projects:",
+            *[f"- {line}" for line in (self.profile.describe() if self.profile else [])],
             "Directory and file structure:",
             *[f"- {path}" for path in self.structure],
             "Important files:",

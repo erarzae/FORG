@@ -13,6 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, Request, build_opener
 import zipfile
@@ -20,6 +21,7 @@ import warnings
 
 import httpx
 import pytest
+from conftest import sign_in
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -737,6 +739,36 @@ def test_github_non_rate_limit_403_is_request_failure():
     with pytest.raises(GitHubIntakeError) as caught:
         client._bytes("https://api.github.com/forbidden", 1024)
     assert caught.value.code == "github_request_failed"
+
+
+@pytest.mark.parametrize("size", [0, 33, 200_000])
+def test_responses_with_a_length_are_read_over_a_real_connection(size):
+    """The connection is closed once the stated length has arrived."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            self.wfile.write(b"x" * size)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        assert GitHubPublicClient()._bytes(url, 1_000_000) == b"x" * size
+        if size:
+            with pytest.raises(GitHubIntakeError) as caught:
+                GitHubPublicClient()._bytes(url, size - 1)
+            assert caught.value.code == "github_archive_too_large"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
 
 class FakeGitHub(GitHubPublicClient):
@@ -1736,6 +1768,7 @@ def test_http_upload_admission_rejects_before_spooling_or_reading_body(
         repository, storage, GitHubPublicClient(), max_concurrent=1
     )
     app = FastAPI()
+    sign_in(app)
     app.include_router(repository_routes.router)
     app.dependency_overrides[repository_routes.get_repository_intake_service] = (
         lambda: limited
@@ -2085,7 +2118,8 @@ def test_validated_repository_snapshot_cannot_be_changed_deleted_or_replaced(run
             SELECT id, display_name, source_type, original_source_ref, owner,
                 name, selected_branch, commit_sha, ?, storage_ref,
                 validation_status, created_at, updated_at, safe_error_code,
-                safe_error_message
+                safe_error_message, owner_user_id, github_installation_id,
+                github_repository_id, visibility, deletion_requested_at
             FROM repositories WHERE id = ?
             """,
             ("b" * 64, record.id),
@@ -2223,6 +2257,7 @@ def test_repository_delete_is_restricted_while_associated(runtime):
 def test_repository_api_supports_upload_list_detail_and_task_association(runtime):
     database, task, repository, storage, intake = runtime
     app = FastAPI()
+    sign_in(app)
     app.include_router(repository_routes.router)
     app.dependency_overrides[repository_routes.get_repository_intake_service] = (
         lambda: intake

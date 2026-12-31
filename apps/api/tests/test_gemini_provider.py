@@ -145,11 +145,15 @@ def test_gemini_rejects_invalid_structured_response(response: SimpleNamespace) -
     ],
 )
 def test_gemini_provider_errors_are_safely_translated(
+    monkeypatch: pytest.MonkeyPatch,
     code: int,
     status_text: str,
     message: str,
     expected_error: type[Exception],
 ) -> None:
+    monkeypatch.setattr(
+        "forg_api.agent.providers.gemini_provider.asyncio.sleep", AsyncMock()
+    )
     sdk_error = errors.APIError(
         code=code,
         response_json={"error": {"message": message, "status": status_text}},
@@ -391,3 +395,186 @@ def test_gemini_configuration_reads_backend_model_and_key() -> None:
     assert provider.configured
     assert provider.model == "gemini-config-test"
     assert settings.gemini_api_key == SecretStr("gemini-test-key")
+
+
+def test_gemini_is_told_why_a_plan_was_refused_as_data() -> None:
+    client = make_client(parsed=valid_plan())
+    provider = GeminiPlanningProvider(api_key="fake-test-key", model="gemini-test-model", client=client)
+    asyncio.run(provider.create_plan("Improve a route", "Context", ["Fact 1 is wrong."]))
+    call = client.aio.models.generate_content.await_args.kwargs
+    assert '"previous_plan_refused_because": ["Fact 1 is wrong."]' in call["contents"]
+    assert "Fact 1" not in call["config"].system_instruction
+
+
+# --- Limits ---------------------------------------------------------------------------
+
+MODULE = "forg_api.agent.providers.gemini_provider"
+PER_MINUTE = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+PER_DAY = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+
+
+def limited(
+    quota: str | None = None, delay: str | None = None, value: str = "15", message: str = ""
+) -> errors.APIError:
+    """A 429 in the form that the Gemini API gives it."""
+    details: list[dict[str, object]] = []
+    if quota:
+        details.append({
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            "violations": [{"quotaId": quota, "quotaValue": value}],
+        })
+    if delay:
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay})
+    text = message or (
+        "You exceeded your current quota, please check your plan and billing details."
+    )
+    return errors.APIError(code=429, response_json={
+        "error": {"message": text, "status": "RESOURCE_EXHAUSTED", "details": details}
+    })
+
+
+@pytest.fixture
+def ask(monkeypatch: pytest.MonkeyPatch):
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(f"{MODULE}.asyncio.sleep", sleep)
+    monkeypatch.setattr(f"{MODULE}.random.uniform", lambda low, high: 0.0)
+
+    def run(*answers: object, **options: object):
+        client = make_client()
+        generate = client.aio.models.generate_content
+        generate.side_effect = [
+            SimpleNamespace(parsed=valid_plan(), text=None) if item is None else item
+            for item in answers
+        ]
+        provider = GeminiPlanningProvider(
+            api_key="fake-test-key", model="gemini-test-model", client=client, **options
+        )
+        try:
+            result: object = asyncio.run(provider.create_plan("Plan a change"))
+        except Exception as error:
+            result = error
+        return result, waits, generate.await_count
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        limited(PER_MINUTE, "42s"),
+        limited(None, "42s"),
+        limited(message="Quota exceeded, limit: 15. Please retry in 42.0s."),
+    ],
+)
+def test_a_limit_per_minute_is_waited_out_as_long_as_google_says(ask, error) -> None:
+    result, waits, requests = ask(error, None)
+    assert (result, waits, requests) == (valid_plan(), [42.0], 2)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        limited(PER_DAY, "42s"),
+        limited(PER_MINUTE, "42s", value="0"),
+        limited(message="Quota exceeded for metric: requests, limit: 0, model: x"),
+        limited(message="Your prepayment credits are depleted."),
+        limited(message="You exceeded 1500 requests per day."),
+    ],
+)
+def test_an_exhausted_quota_is_reported_at_once(ask, error) -> None:
+    result, waits, requests = ask(error, None)
+    assert isinstance(result, PlannerQuotaError) and (waits, requests) == ([], 1)
+    for part in ("used up", "midnight Pacific", "GEMINI_API_KEY", "GEMINI_MODEL"):
+        assert part in str(result)
+
+
+def test_no_wait_is_longer_than_configured(ask) -> None:
+    result, waits, requests = ask(limited(PER_MINUTE, "90s"), None)
+    assert isinstance(result, PlannerRateLimitError) and (waits, requests) == ([], 1)
+    assert result.retry_after == 90 and "90 seconds" in str(result)
+
+
+def test_the_waits_of_one_answer_are_added_up(ask) -> None:
+    result, waits, requests = ask(*[limited(PER_MINUTE, "40s")] * 3)
+    assert isinstance(result, PlannerRateLimitError) and (waits, requests) == ([40.0], 2)
+
+
+def test_without_a_hint_the_waits_grow(ask) -> None:
+    result, waits, requests = ask(*[limited(message="rate limit")] * 3)
+    assert isinstance(result, PlannerRateLimitError)
+    assert (waits, requests) == ([15.0, 30.0], 3)
+
+
+def test_retries_can_be_switched_off(ask) -> None:
+    result, waits, requests = ask(limited(PER_MINUTE, "1s"), None, max_retries=0)
+    assert isinstance(result, PlannerRateLimitError) and (waits, requests) == ([], 1)
+
+
+def test_a_timeout_is_not_repeated(ask) -> None:
+    result, waits, requests = ask(TimeoutError(), None)
+    assert type(result).__name__ == "PlannerTimeoutError" and (waits, requests) == ([], 1)
+
+
+@pytest.mark.parametrize(
+    "details", [None, "x", [], {}, [None], [{"violations": "x"}], [{"retryDelay": {}}]]
+)
+def test_strange_details_do_no_harm(ask, details: object) -> None:
+    error = errors.APIError(code=429, response_json={
+        "error": {"message": None, "status": "RESOURCE_EXHAUSTED", "details": details}
+    })
+    assert isinstance(ask(error)[0], PlannerQuotaError)
+
+
+def test_usage_is_logged_without_content(ask, caplog: pytest.LogCaptureFixture) -> None:
+    usage = SimpleNamespace(
+        prompt_token_count=100, candidates_token_count=20, thoughts_token_count=None,
+        total_token_count=120,
+    )
+    caplog.set_level("INFO", logger=MODULE)
+    ask(limited(PER_MINUTE, "1s"), SimpleNamespace(parsed=valid_plan(), usage_metadata=usage))
+    [line] = [r.getMessage() for r in caplog.records if "Gemini usage" in r.getMessage()]
+    assert "requests=2 input_tokens=100 output_tokens=20 thinking_tokens=0 total_tokens=120" in line
+    assert "Plan a change" not in caplog.text and "fake-test-key" not in caplog.text
+
+
+def test_the_environment_configures_model_and_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from forg_api.agent.providers.factory import create_planning_provider
+
+    assert Settings(_env_file=None).ai_provider == "gemini"
+    for name, value in {
+        "GEMINI_API_KEY": "fake-test-key", "GEMINI_MODEL": " models/gemini-other ",
+        "GEMINI_TIMEOUT_SECONDS": "20", "GEMINI_CODING_TIMEOUT_SECONDS": "200",
+        "GEMINI_MAX_RETRIES": "4", "GEMINI_RATE_LIMIT_WAIT_SECONDS": "90",
+    }.items():
+        monkeypatch.setenv(name, value)
+    provider = create_planning_provider(Settings(_env_file=None))
+    assert isinstance(provider, GeminiPlanningProvider) and provider.model == "gemini-other"
+    assert (
+        provider._timeout_seconds, provider._coding_timeout_seconds,
+        provider._max_retries, provider._rate_limit_wait_seconds,
+    ) == (20, 200, 4, 90)
+
+
+@pytest.mark.parametrize(("level", "sent"), [("high", "HIGH"), ("low", "LOW"), ("", None)])
+def test_the_thinking_level_is_sent_only_if_one_is_set(level: str, sent: str | None) -> None:
+    client = make_client()
+    client.aio.models.generate_content.return_value = SimpleNamespace(parsed=valid_plan(), text=None)
+    asyncio.run(GeminiPlanningProvider(
+        api_key="fake-test-key", model="m", client=client, thinking_level=level
+    ).create_plan("Plan a change"))
+    thinking = client.aio.models.generate_content.await_args.kwargs["config"].thinking_config
+    assert (thinking.thinking_level.value if thinking else None) == sent
+
+
+def test_a_planning_place_is_held_longer_than_planning_can_take() -> None:
+    from forg_api.agent.planner import MAX_PLANNING_ATTEMPTS
+    from forg_api.api.v1.routes.tasks import planning_slot_seconds
+
+    slow = Settings(_env_file=None, GEMINI_TIMEOUT_SECONDS=300, GEMINI_MAX_RETRIES=5,
+                    GEMINI_RATE_LIMIT_WAIT_SECONDS=300)
+    assert planning_slot_seconds(Settings(_env_file=None)) >= 600
+    assert planning_slot_seconds(slow) > MAX_PLANNING_ATTEMPTS * (6 * 300 + 300)

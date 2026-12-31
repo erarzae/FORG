@@ -2,9 +2,11 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import time
 from threading import Event, Thread
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from conftest import sign_in
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -13,7 +15,7 @@ from forg_api.agent.orchestrator import AgentOrchestrator
 from forg_api.agent.task_manager import TaskManager
 from forg_api.api.v1.routes import tasks as task_routes
 from forg_api.core.config import Settings
-from forg_api.knowledge.pinecone import PineconeKnowledge, _schema
+from forg_api.knowledge.pinecone import PineconeKnowledge, _schema, project_identity
 from forg_api.repository_indexing.chunking import classify_path, chunk_text
 from forg_api.repository_indexing.service import RepositoryIndexingService
 from forg_api.repository_inspection import (
@@ -147,7 +149,7 @@ def inspection(name: str, repository_id: str) -> RepositoryInspection:
 
 def run_indexer(manager, workspace, pinecone, state, task_id=None):
     task = manager.submit(TaskCreate(description="Index repository"))
-    indexer = RepositoryIndexingService(workspace, pinecone, state)
+    indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert indexer.start(task_id or task.id)
     target_task = task_id or task.id
     indexer.run(target_task, inspection(workspace.workspace_name, workspace.repository_id))
@@ -155,7 +157,7 @@ def run_indexer(manager, workspace, pinecone, state, task_id=None):
 
 
 def resume_indexer(task_id, workspace, pinecone, state):
-    indexer = RepositoryIndexingService(workspace, pinecone, state)
+    indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert indexer.start(task_id)
     indexer.run(task_id, inspection(workspace.workspace_name, workspace.repository_id))
     return indexer.get_status(task_id)
@@ -321,7 +323,7 @@ def test_indexing_rejects_invalid_saved_repository_identity(runtime, identity: s
     manager, documents, state, pinecone = runtime
     workspace = MemoryWorkspace({"src/a.py": "VALUE = 1\n"})
     task = manager.submit(TaskCreate(description="Invalid identity"))
-    indexer = RepositoryIndexingService(workspace, pinecone, state)
+    indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert indexer.start(task.id)
     repository_id = {
         "missing": None,
@@ -343,7 +345,7 @@ def test_valid_repository_identity_is_accepted(runtime) -> None:
     workspace = MemoryWorkspace({"src/a.py": "VALUE = 1\n"})
     _, result = run_indexer(manager, workspace, pinecone, state)
     assert result is not None and result.status == "complete"
-    assert len(documents.data["project-code"]) == 1
+    assert len(documents.data["project-code--ada"]) == 1
 
 
 def test_indexing_excludes_secrets_binaries_database_and_symlinks(
@@ -379,14 +381,14 @@ def test_indexing_excludes_secrets_binaries_database_and_symlinks(
         status.model_dump() if status else None
     )
     assert status.indexed_files == 2
-    assert set(documents.data) == {"project-code", "project-docs"}
+    assert set(documents.data) == {"project-code--ada", "project-docs--ada"}
     serialized_docs = repr(documents.data)
     assert "never-index-this" not in serialized_docs
     assert "source-secret" not in serialized_docs
     assert "OUTSIDE_SECRET" not in serialized_docs
     assert "forg.db" not in serialized_docs
-    code_document = next(iter(documents.data["project-code"].values()))
-    assert code_document["project_id"] == f"project-{workspace.repository_id}"
+    code_document = next(iter(documents.data["project-code--ada"].values()))
+    assert code_document["project_id"] == project_identity("ada", workspace.repository_id)
     assert code_document["repository_id"] == workspace.repository_id
     assert code_document["category"] == "project-code"
     assert isinstance(code_document["start_line"], int)
@@ -398,12 +400,12 @@ def test_deterministic_ids_and_unchanged_files_are_skipped(runtime) -> None:
     manager, documents, state, pinecone = runtime
     workspace = MemoryWorkspace({"src/a.py": "VALUE = 1\n"})
     task_id, first = run_indexer(manager, workspace, pinecone, state)
-    first_ids = set(documents.data["project-code"])
+    first_ids = set(documents.data["project-code--ada"])
     assert first is not None and first.indexed_files == 1
 
     second = resume_indexer(task_id, workspace, pinecone, state)
     assert second is not None and second.skipped_files == 1
-    assert set(documents.data["project-code"]) == first_ids
+    assert set(documents.data["project-code--ada"]) == first_ids
     assert len(documents.upsert_calls) == 1
 
 
@@ -411,42 +413,42 @@ def test_changed_file_replaces_chunks_and_removes_stale_ids(runtime) -> None:
     manager, documents, state, pinecone = runtime
     workspace = MemoryWorkspace({"src/a.py": "x = 1\n" * 2_000})
     task_id, _ = run_indexer(manager, workspace, pinecone, state)
-    old_ids = set(documents.data["project-code"])
+    old_ids = set(documents.data["project-code--ada"])
     assert len(old_ids) > 1
 
     workspace.files["src/a.py"] = "x = 2\n"
     updated = resume_indexer(task_id, workspace, pinecone, state)
 
     assert updated is not None and updated.updated_files == 1
-    assert len(documents.data["project-code"]) == 1
-    assert set(documents.data["project-code"]).issubset(old_ids)
-    assert any(ids for namespace, ids in documents.delete_calls if namespace == "project-code")
+    assert len(documents.data["project-code--ada"]) == 1
+    assert set(documents.data["project-code--ada"]).issubset(old_ids)
+    assert any(ids for namespace, ids in documents.delete_calls if namespace == "project-code--ada")
 
 
 def test_deleted_file_cleanup(runtime) -> None:
     manager, documents, state, pinecone = runtime
     workspace = MemoryWorkspace({"docs/a.md": "# A\n"})
     task_id, _ = run_indexer(manager, workspace, pinecone, state)
-    assert documents.data["project-docs"]
+    assert documents.data["project-docs--ada"]
 
     workspace.files.clear()
     result = resume_indexer(task_id, workspace, pinecone, state)
     assert result is not None and result.deleted_files == 1
-    assert documents.data["project-docs"] == {}
+    assert documents.data["project-docs--ada"] == {}
 
 
 def test_incomplete_workspace_scan_does_not_delete_existing_records(runtime) -> None:
     manager, documents, state, pinecone = runtime
     workspace = MemoryWorkspace({"src/a.py": "VALUE = 1\n"})
     task_id, _ = run_indexer(manager, workspace, pinecone, state)
-    before = dict(documents.data["project-code"])
+    before = dict(documents.data["project-code--ada"])
 
     workspace.files.clear()
     workspace.enumeration_truncated = True
     result = resume_indexer(task_id, workspace, pinecone, state)
 
     assert result is not None and result.status == "failed"
-    assert documents.data["project-code"] == before
+    assert documents.data["project-code--ada"] == before
 
 
 def test_file_count_limit_continues_in_resumable_batches(runtime) -> None:
@@ -470,7 +472,7 @@ def test_file_count_limit_continues_in_resumable_batches(runtime) -> None:
     assert result.indexed_files == 24
     assert result.skipped_files == 1
     assert result.deleted_files == 1
-    assert len(documents.data["project-code"]) == 25
+    assert len(documents.data["project-code--ada"]) == 25
 
 
 def test_byte_limit_continues_in_resumable_batches(runtime) -> None:
@@ -493,7 +495,7 @@ def test_byte_limit_continues_in_resumable_batches(runtime) -> None:
     assert final.indexed_files == 3
     assert final.deferred_files == 0
     assert final.chunk_counts["project-code"] == len(
-        documents.data["project-code"]
+        documents.data["project-code--ada"]
     )
 
 
@@ -503,7 +505,7 @@ def test_interrupted_batch_resumes_from_sqlite_queue(runtime) -> None:
         {f"src/{number:02}.py": f"VALUE = {number}\n" for number in range(26)}
     )
     task = manager.submit(TaskCreate(description="Interrupted index"))
-    first_indexer = RepositoryIndexingService(workspace, pinecone, state)
+    first_indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert first_indexer.start(task.id)
     first_indexer.run(
         task.id, inspection(workspace.workspace_name, workspace.repository_id)
@@ -514,7 +516,7 @@ def test_interrupted_batch_resumes_from_sqlite_queue(runtime) -> None:
 
     restarted_state = RepositoryIndexRepository(Database(state.database.path))
     restarted_indexer = RepositoryIndexingService(
-        workspace, pinecone, restarted_state
+        workspace, pinecone, restarted_state, owner_id="ada"
     )
     assert restarted_indexer.start(task.id)
     restarted_indexer.run(
@@ -524,7 +526,7 @@ def test_interrupted_batch_resumes_from_sqlite_queue(runtime) -> None:
     assert result is not None and result.status == "complete"
     assert result.indexed_files == 26
     assert result.deferred_files == 0
-    assert len(documents.data["project-code"]) == 26
+    assert len(documents.data["project-code--ada"]) == 26
 
 
 @pytest.mark.parametrize(
@@ -536,7 +538,7 @@ def test_provider_and_manifest_crashes_recover_idempotently(
     manager, documents, state, pinecone = runtime
     workspace = MemoryWorkspace({"src/a.py": "VALUE = 1\n"})
     task = manager.submit(TaskCreate(description="Crash recovery"))
-    indexer = RepositoryIndexingService(workspace, pinecone, state)
+    indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert indexer.start(task.id)
 
     original_save = state.save_file_owned
@@ -577,14 +579,14 @@ def test_provider_and_manifest_crashes_recover_idempotently(
     if stop is not None:
         stop.set()
     expire_lease(state, task.id)
-    retry_indexer = RepositoryIndexingService(workspace, pinecone, state)
+    retry_indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert retry_indexer.start(task.id)
     retry_indexer.run(
         task.id, inspection(workspace.workspace_name, workspace.repository_id)
     )
     result = retry_indexer.get_status(task.id)
     assert result is not None and result.status == "complete"
-    assert len(documents.data["project-code"]) == 1
+    assert len(documents.data["project-code--ada"]) == 1
     assert len(state.list_files(result.project_id, result.repository_id)) == 1
     if crash_point == "after_manifest":
         assert len(documents.upsert_calls) == 1
@@ -598,7 +600,7 @@ def test_crash_after_stale_chunk_deletion_is_recoverable(runtime) -> None:
     task_id, _ = run_indexer(manager, workspace, pinecone, state)
     workspace.files["src/a.py"] = "x = 2\n"
     documents.crash_after_delete_once = True
-    indexer = RepositoryIndexingService(workspace, pinecone, state)
+    indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert indexer.start(task_id)
 
     with pytest.raises(SystemExit):
@@ -613,7 +615,7 @@ def test_crash_after_stale_chunk_deletion_is_recoverable(runtime) -> None:
 
     result = resume_indexer(task_id, workspace, pinecone, state)
     assert result is not None and result.status == "complete"
-    assert len(documents.data["project-code"]) == 1
+    assert len(documents.data["project-code--ada"]) == 1
 
 
 def test_crash_during_removed_file_cleanup_retries_idempotently(runtime) -> None:
@@ -622,7 +624,7 @@ def test_crash_during_removed_file_cleanup_retries_idempotently(runtime) -> None
     task_id, _ = run_indexer(manager, workspace, pinecone, state)
     workspace.files.clear()
     documents.crash_after_delete_once = True
-    indexer = RepositoryIndexingService(workspace, pinecone, state)
+    indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert indexer.start(task_id)
 
     with pytest.raises(SystemExit):
@@ -637,14 +639,14 @@ def test_crash_during_removed_file_cleanup_retries_idempotently(runtime) -> None
     result = resume_indexer(task_id, workspace, pinecone, state)
     assert result is not None and result.status == "complete"
     assert result.deleted_files == 1
-    assert documents.data["project-code"] == {}
+    assert documents.data["project-code--ada"] == {}
 
 
 def test_stale_running_batch_can_be_retried_after_worker_interruption(runtime) -> None:
     manager, documents, state, pinecone = runtime
     workspace = MemoryWorkspace({"src/a.py": "VALUE = 1\n"})
     task = manager.submit(TaskCreate(description="Interrupted worker"))
-    indexer = RepositoryIndexingService(workspace, pinecone, state)
+    indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert indexer.start(task.id)
     with connection_scope(state.database) as connection:
         old_time = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
@@ -657,14 +659,14 @@ def test_stale_running_batch_can_be_retried_after_worker_interruption(runtime) -
     indexer.run(task.id, inspection(workspace.workspace_name, workspace.repository_id))
     result = indexer.get_status(task.id)
     assert result is not None and result.status == "complete"
-    assert len(documents.data["project-code"]) == 1
+    assert len(documents.data["project-code--ada"]) == 1
 
 
 def test_live_worker_heartbeat_prevents_expired_lease_takeover(runtime) -> None:
     manager, _, state, pinecone = runtime
     state.LEASE_TTL = timedelta(milliseconds=120)
     first_indexer = RepositoryIndexingService(
-        MemoryWorkspace({}), pinecone, state
+        MemoryWorkspace({}), pinecone, state, owner_id="ada"
     )
     first_indexer.LEASE_HEARTBEAT_INTERVAL = 0.02
     first = manager.submit(TaskCreate(description="Lease owner"))
@@ -691,7 +693,7 @@ def test_live_worker_heartbeat_prevents_expired_lease_takeover(runtime) -> None:
     assert entered.wait(timeout=1)
     time.sleep(0.3)
     second_indexer = RepositoryIndexingService(
-        MemoryWorkspace({}), pinecone, state
+        MemoryWorkspace({}), pinecone, state, owner_id="ada"
     )
     assert second_indexer.start(second.id) is False
     release.set()
@@ -703,14 +705,14 @@ def test_expired_lease_fences_out_previous_worker(runtime) -> None:
     manager, documents, state, pinecone = runtime
     workspace = MemoryWorkspace({"src/a.py": "VALUE = 1\n"})
     task = manager.submit(TaskCreate(description="Lease fencing"))
-    old_worker = RepositoryIndexingService(workspace, pinecone, state)
+    old_worker = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert old_worker.start(task.id)
     old_stop = old_worker._lease_stops.get(task.id)
     if old_stop is not None:
         old_stop.set()
     expire_lease(state, task.id)
 
-    new_worker = RepositoryIndexingService(workspace, pinecone, state)
+    new_worker = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert new_worker.start(task.id)
     old_worker.run(task.id, inspection(workspace.workspace_name, workspace.repository_id))
     assert documents.data == {}
@@ -728,8 +730,8 @@ def test_partial_failure_is_retryable_without_losing_manifest(runtime) -> None:
 
     retry = resume_indexer(task_id, workspace, pinecone, state)
     assert retry is not None and retry.status == "complete"
-    assert len(documents.data["project-code"]) == 1
-    assert len(documents.data["project-docs"]) == 1
+    assert len(documents.data["project-code--ada"]) == 1
+    assert len(documents.data["project-docs--ada"]) == 1
 
 
 def test_delete_failure_keeps_state_for_retry(runtime) -> None:
@@ -744,7 +746,7 @@ def test_delete_failure_keeps_state_for_retry(runtime) -> None:
 
     retried = resume_indexer(task_id, workspace, pinecone, state)
     assert retried is not None and retried.status == "complete"
-    assert len(documents.data["project-code"]) == 1
+    assert len(documents.data["project-code--ada"]) == 1
 
 
 def test_projects_and_namespaces_are_isolated(runtime) -> None:
@@ -756,8 +758,8 @@ def test_projects_and_namespaces_are_isolated(runtime) -> None:
     _, second_status = run_indexer(manager, second, pinecone, state)
     assert first_status is not None and second_status is not None
     assert first_status.project_id != second_status.project_id
-    code = next(iter(documents.data["project-code"].values()))
-    docs = next(iter(documents.data["project-docs"].values()))
+    code = next(iter(documents.data["project-code--ada"].values()))
+    docs = next(iter(documents.data["project-docs--ada"].values()))
     assert code["project_id"] != docs["project_id"]
     assert documents.data.get("global-memory", {}) == {}
 
@@ -780,7 +782,7 @@ def test_only_one_active_run_per_repository(runtime) -> None:
     workspace = MemoryWorkspace({})
     first = manager.submit(TaskCreate(description="First indexing task"))
     second = manager.submit(TaskCreate(description="Second indexing task"))
-    indexer = RepositoryIndexingService(workspace, pinecone, state)
+    indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     assert indexer.start(first.id) is True
     assert indexer.start(second.id) is False
 
@@ -789,14 +791,19 @@ def test_task_scoped_index_api_start_and_status(runtime) -> None:
     manager, documents, state, pinecone = runtime
     workspace = MemoryWorkspace({"src/a.py": "VALUE = 1\n"})
     inspector = RepositoryInspectionService(workspace)  # type: ignore[arg-type]
-    indexer = RepositoryIndexingService(workspace, pinecone, state)
+    indexer = RepositoryIndexingService(workspace, pinecone, state, owner_id="ada")
     app = FastAPI()
+    sign_in(app)
     app.include_router(task_routes.router, prefix="/api/v1/tasks")
     orchestrator = AgentOrchestrator(manager)
     app.dependency_overrides[task_routes.get_orchestrator] = lambda: orchestrator
     app.dependency_overrides[task_routes.get_repository_inspection_service] = lambda: inspector
     app.dependency_overrides[task_routes.get_repository_indexing_service] = lambda: indexer
     app.dependency_overrides[task_routes.get_repository_index_repository] = lambda: state
+    app.dependency_overrides[task_routes.verify_task_repository] = lambda: None
+    app.dependency_overrides[task_routes.get_workspace_resolver] = lambda: SimpleNamespace(
+        owner=lambda task_id: "ada"
+    )
 
     with TestClient(app) as client:
         task = client.post("/api/v1/tasks", json={"description": "Index"}).json()

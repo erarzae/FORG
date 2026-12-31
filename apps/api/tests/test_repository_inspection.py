@@ -49,7 +49,7 @@ def test_inspection_detects_python_javascript_manifests_and_structure(
     assert "src/" in result.structure
     assert "src/main.py" in result.important_files
     assert "tests/test_main.py" in result.test_files
-    assert "pytest" in result.test_commands
+    assert "python3 -m pytest" in result.test_commands
     assert "npm test" in result.test_commands
     assert any(item.path == "src/main.py" for item in result.inspected_source_files)
 

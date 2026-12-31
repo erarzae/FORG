@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 
 import pytest
+from conftest import sign_in
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -8,12 +9,15 @@ from forg_api.agent.models import TaskCreate
 from forg_api.agent.orchestrator import AgentOrchestrator
 from forg_api.agent.state import TaskStatus
 from forg_api.agent.task_manager import (
+    ActiveTaskDeletionError,
     InvalidTaskTransitionError,
     TaskManager,
     TaskNotFoundError,
 )
 from forg_api.api.v1.routes import tasks as task_routes
-from forg_api.storage.database import Database
+from forg_api.execution.models import ExecutionCreate
+from forg_api.storage.database import Database, connection_scope
+from forg_api.storage.execution_repository import ExecutionRepository
 from forg_api.storage.task_repository import TaskRepository
 from forg_api.repository_inspection.models import RepositoryInspection
 from forg_api.storage.index_repository import (
@@ -33,9 +37,11 @@ def manager(tmp_path) -> Iterator[TaskManager]:
 @pytest.fixture
 def client(manager: TaskManager) -> Iterator[TestClient]:
     app = FastAPI()
+    sign_in(app)
     app.include_router(task_routes.router, prefix="/api/v1/tasks")
     orchestrator = AgentOrchestrator(manager)
     app.dependency_overrides[task_routes.get_orchestrator] = lambda: orchestrator
+    app.dependency_overrides[task_routes.verify_task_repository] = lambda: None
     with TestClient(app) as test_client:
         yield test_client
 
@@ -214,7 +220,6 @@ def _test_plan():
 @pytest.mark.parametrize(
     "status",
     [
-        TaskStatus.QUEUED,
         TaskStatus.ANALYZING,
         TaskStatus.PLANNING,
         TaskStatus.EXECUTING,
@@ -223,16 +228,15 @@ def _test_plan():
 )
 def test_active_tasks_cannot_be_deleted(manager: TaskManager, status: TaskStatus) -> None:
     task = manager.submit(TaskCreate(description=f"Keep {status.value} task"))
-    if status is not TaskStatus.QUEUED:
-        for next_status in (
-            TaskStatus.ANALYZING,
-            TaskStatus.PLANNING,
-            TaskStatus.EXECUTING,
-            TaskStatus.TESTING,
-        ):
-            task = manager.transition(task.id, next_status)
-            if task.status is status:
-                break
+    for next_status in (
+        TaskStatus.ANALYZING,
+        TaskStatus.PLANNING,
+        TaskStatus.EXECUTING,
+        TaskStatus.TESTING,
+    ):
+        task = manager.transition(task.id, next_status)
+        if task.status is status:
+            break
 
     with pytest.raises(ValueError, match="Active tasks cannot be deleted"):
         manager.delete(task.id)
@@ -258,7 +262,151 @@ def test_clear_history_only_deletes_terminal_tasks_and_preserves_manifests(
         manager.get(failed_history.id)
 
 
-def test_delete_endpoints_report_missing_and_active_tasks(client: TestClient) -> None:
+def _planned(manager: TaskManager, description: str = "Planned task") -> str:
+    task = manager.submit(TaskCreate(description=description))
+    manager.transition(task.id, TaskStatus.ANALYZING)
+    manager.transition(task.id, TaskStatus.PLANNING)
+    manager.save_plan(task.id, _test_plan())
+    return task.id
+
+
+def _execution(manager: TaskManager, task_id: str) -> tuple[ExecutionRepository, str]:
+    executions = ExecutionRepository(manager.repository.database)
+    run = executions.create(ExecutionCreate(task_id=task_id, plan_digest="sha256:plan"))
+    return executions, run.id
+
+
+def _index_lease(manager: TaskManager, task_id: str) -> RepositoryIndexRepository:
+    indexing = RepositoryIndexRepository(manager.repository.database)
+    candidate = IndexCandidate(
+        source_path="src/main.py",
+        category="project-code",
+        language="Python",
+        content_hash="a" * 64,
+        byte_size=20,
+    )
+    assert indexing.start_run(
+        task_id, "project-repo", "repo", [candidate], discovered_files=1
+    )
+    return indexing
+
+
+def test_queued_and_planned_tasks_can_be_deleted_and_stay_deleted(
+    manager: TaskManager, client: TestClient
+) -> None:
+    queued = manager.submit(TaskCreate(description="Queued")).id
+    planned = _planned(manager)
+    other = _planned(manager, "Keep")
+
+    for task_id in (queued, planned):
+        response = client.delete(f"/api/v1/tasks/{task_id}")
+        assert (response.status_code, response.json()) == (200, {"deleted": True})
+        assert client.delete(f"/api/v1/tasks/{task_id}").status_code == 404
+
+    # A new connection to the same file, as after a restart.
+    reopened = TaskRepository(Database(manager.repository.database.path))
+    assert [task.id for task in reopened.list()[0]] == [other]
+    assert reopened.get_plan(other) is not None
+
+
+def test_task_with_an_active_execution_is_never_deleted(manager: TaskManager) -> None:
+    task_id = _planned(manager)
+    executions, run_id = _execution(manager, task_id)
+
+    with pytest.raises(ActiveTaskDeletionError, match="execution to stop"):
+        manager.delete(task_id)
+    result = manager.delete_many([task_id])
+    assert result.deleted == [] and "execution" in result.kept[0].reason
+
+    # A finished task whose execution a worker still holds is protected as well.
+    claimed = executions.claim()
+    assert claimed is not None and claimed.id == run_id
+    manager.transition(task_id, TaskStatus.CANCELLED)
+    with pytest.raises(ActiveTaskDeletionError):
+        manager.delete(task_id)
+    assert manager.clear_history() == 0
+    assert executions.get(run_id) is not None
+
+    executions.request_cancellation(run_id)
+    with pytest.raises(ActiveTaskDeletionError):
+        manager.delete(task_id)
+
+    # Its worker is gone, so nothing would ever finish stopping it.
+    with connection_scope(manager.repository.database) as connection:
+        connection.execute(
+            "UPDATE task_execution_runs SET lease_expires_at = ?",
+            ("2020-01-01T00:00:00+00:00",),
+        )
+    manager.delete(task_id)
+    assert executions.get(run_id) is None
+
+
+def test_deleting_a_task_leaves_other_tasks_executions(manager: TaskManager) -> None:
+    kept = _planned(manager, "Has an execution")
+    executions, run_id = _execution(manager, kept)
+    events = executions.list_events(run_id)
+
+    manager.delete(_planned(manager))
+
+    assert executions.get(run_id) is not None
+    assert executions.list_events(run_id) == events
+
+
+def test_task_is_kept_only_while_its_repository_is_being_indexed(
+    manager: TaskManager,
+) -> None:
+    task_id = manager.submit(TaskCreate(description="Indexing")).id
+    indexing = _index_lease(manager, task_id)
+    with pytest.raises(ActiveTaskDeletionError, match="indexing"):
+        manager.delete(task_id)
+
+    # An indexer that crashed must not block deletion once its lease has expired.
+    with connection_scope(manager.repository.database) as connection:
+        connection.execute(
+            "UPDATE repository_index_runs SET lease_expires_at = ?",
+            ("2020-01-01T00:00:00+00:00",),
+        )
+    manager.delete(task_id)
+    assert indexing.get_run(task_id) is None
+
+
+def test_bulk_delete_reports_every_task(
+    manager: TaskManager, client: TestClient
+) -> None:
+    planned = _planned(manager)
+    queued = manager.submit(TaskCreate(description="Queued")).id
+    planning = manager.submit(TaskCreate(description="Being planned")).id
+    manager.transition(planning, TaskStatus.ANALYZING)
+    untouched = _planned(manager, "Not selected")
+
+    response = client.post(
+        "/api/v1/tasks/bulk-delete",
+        json={"task_ids": [planned, planning, "missing", queued, planned]},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["deleted"] == [planned, queued]
+    assert [(item["task_id"], item["reason"].split(".")[0]) for item in body["kept"]] == [
+        (planning, "Active tasks cannot be deleted"),
+        ("missing", "Task not found"),
+    ]
+    assert {task.id for task in manager.list()[0]} == {planning, untouched}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"task_ids": []}, {"task_ids": [""]}, {"task_ids": ["x"] * 101}, {"task_ids": "x"}],
+)
+def test_bulk_delete_rejects_invalid_requests(client: TestClient, body: dict) -> None:
+    task = client.post("/api/v1/tasks", json={"description": "Keep"}).json()
+    assert client.post("/api/v1/tasks/bulk-delete", json=body).status_code == 422
+    assert client.get(f"/api/v1/tasks/{task['id']}").status_code == 200
+
+
+def test_delete_endpoints_report_missing_and_active_tasks(
+    client: TestClient, manager: TaskManager
+) -> None:
     missing = client.delete("/api/v1/tasks/missing")
     assert missing.status_code == 404
     assert missing.json()["detail"] == "Task not found."
@@ -266,6 +414,7 @@ def test_delete_endpoints_report_missing_and_active_tasks(client: TestClient) ->
     task = client.post(
         "/api/v1/tasks", json={"description": "Do not delete active work"}
     ).json()
+    manager.transition(task["id"], TaskStatus.ANALYZING)
     active_response = client.delete(f"/api/v1/tasks/{task['id']}")
     assert active_response.status_code == 409
     assert "Active tasks cannot be deleted" in active_response.json()["detail"]
@@ -310,9 +459,11 @@ def test_repository_inspection_can_be_associated_with_and_retrieved_for_task(
             return inspection
 
     app = FastAPI()
+    sign_in(app)
     app.include_router(task_routes.router, prefix="/api/v1/tasks")
     orchestrator = AgentOrchestrator(manager)
     app.dependency_overrides[task_routes.get_orchestrator] = lambda: orchestrator
+    app.dependency_overrides[task_routes.verify_task_repository] = lambda: None
     app.dependency_overrides[task_routes.get_repository_inspection_service] = (
         lambda: StubInspector()
     )
@@ -337,9 +488,11 @@ def test_repository_inspection_api_has_no_caller_supplied_workspace_path(
     manager: TaskManager,
 ) -> None:
     app = FastAPI()
+    sign_in(app)
     app.include_router(task_routes.router, prefix="/api/v1/tasks")
     orchestrator = AgentOrchestrator(manager)
     app.dependency_overrides[task_routes.get_orchestrator] = lambda: orchestrator
+    app.dependency_overrides[task_routes.verify_task_repository] = lambda: None
     app.dependency_overrides[task_routes.get_repository_inspection_service] = (
         lambda: None
     )

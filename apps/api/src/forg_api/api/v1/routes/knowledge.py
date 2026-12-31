@@ -11,12 +11,12 @@ def _knowledge() -> PineconeKnowledge:
 
 
 @router.get("/knowledge/connection-status", response_model=PineconeStatus)
-async def connection_status() -> PineconeStatus:
+def connection_status() -> PineconeStatus:
     """Report optional Pinecone connectivity without exposing credentials or errors."""
     return _knowledge().status()
 
 
 @router.get("/knowledge/index-status", response_model=PineconeStatus)
-async def index_status() -> PineconeStatus:
+def index_status() -> PineconeStatus:
     """Report configured index presence and schema compatibility."""
     return _knowledge().status()

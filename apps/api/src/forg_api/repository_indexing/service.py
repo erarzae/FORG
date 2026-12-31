@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from forg_api.knowledge.pinecone import PineconeKnowledge
+from forg_api.knowledge.pinecone import PineconeKnowledge, project_identity
 from forg_api.repository_inspection.models import RepositoryInspection
 from forg_api.repository_inspection.service import (
     MAX_CONTEXT_FILES,
@@ -87,7 +87,11 @@ class RepositoryIndexingService:
         workspace: ReadOnlyWorkspace,
         pinecone: PineconeKnowledge,
         state: RepositoryIndexRepository,
+        *,
+        owner_id: str,
     ) -> None:
+        # From FORG's record of the task, never from a request.
+        self.owner_id = owner_id
         self.workspace = workspace
         self.pinecone = pinecone
         self.state = state
@@ -100,7 +104,7 @@ class RepositoryIndexingService:
 
     @property
     def project_id(self) -> str:
-        return f"project-{self.repository_id}"
+        return project_identity(self.owner_id, self.repository_id)
 
     def _discover(self) -> tuple[list[IndexCandidate], int, bool, int, int]:
         paths = sorted(set(self.workspace.iter_files()), key=str.casefold)
@@ -238,12 +242,14 @@ class RepositoryIndexingService:
             selected: list[IndexCandidate] = []
             selected_bytes = 0
             for candidate in queue:
-                if candidate.byte_size > MAX_TOTAL_SOURCE_BYTES:
-                    self._set_queue_state(task_id, candidate, "failed")
-                    continue
                 if len(selected) >= MAX_CONTEXT_FILES:
                     continue
-                if selected_bytes + candidate.byte_size > MAX_TOTAL_SOURCE_BYTES:
+                # A file over the batch limit is still under MAX_FILE_BYTES; it gets a
+                # batch of its own.
+                if (
+                    selected
+                    and selected_bytes + candidate.byte_size > MAX_TOTAL_SOURCE_BYTES
+                ):
                     continue
                 selected.append(candidate)
                 selected_bytes += candidate.byte_size
@@ -261,6 +267,10 @@ class RepositoryIndexingService:
                     raw_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
                     byte_size = len(source.encode("utf-8"))
                     if raw_hash != candidate.content_hash:
+                        if getattr(self.workspace, "immutable", False):
+                            # A snapshot file changed after it was verified.
+                            self._set_queue_state(task_id, candidate, "failed")
+                            continue
                         candidate = candidate.model_copy(
                             update={"content_hash": raw_hash, "byte_size": byte_size}
                         )
@@ -269,10 +279,7 @@ class RepositoryIndexingService:
                             task_id, token, candidate
                         ):
                             raise RuntimeError("Repository indexing lease was lost.")
-                    if byte_size > MAX_TOTAL_SOURCE_BYTES:
-                        self._set_queue_state(task_id, candidate, "failed")
-                        continue
-                    if used_bytes + byte_size > MAX_TOTAL_SOURCE_BYTES:
+                    if used_bytes and used_bytes + byte_size > MAX_TOTAL_SOURCE_BYTES:
                         continue
                     used_bytes += byte_size
 
@@ -314,6 +321,7 @@ class RepositoryIndexingService:
                         )
                         metadata = self.pinecone.validate_metadata(
                             candidate.category,  # type: ignore[arg-type]
+                            owner_id=self.owner_id,
                             project_id=self.project_id,
                             record_type=(
                                 "source-code"
@@ -339,7 +347,9 @@ class RepositoryIndexingService:
                         new_ids.append(document_id)
 
                     self.pinecone.upsert_project_documents(
-                        candidate.category, documents  # type: ignore[arg-type]
+                        candidate.category,  # type: ignore[arg-type]
+                        documents,
+                        owner_id=self.owner_id,
                     )
                     self._assert_lease(task_id)
                     stale_ids = (
@@ -348,7 +358,9 @@ class RepositoryIndexingService:
                         else []
                     )
                     self.pinecone.delete_project_documents(
-                        candidate.category, stale_ids  # type: ignore[arg-type]
+                        candidate.category,  # type: ignore[arg-type]
+                        stale_ids,
+                        owner_id=self.owner_id,
                     )
                     self._assert_lease(task_id)
                     token = self._lease_tokens[task_id]
@@ -471,7 +483,9 @@ class RepositoryIndexingService:
         if old is None:
             return
         self.pinecone.delete_project_documents(
-            category, old.chunk_ids  # type: ignore[arg-type]
+            category,  # type: ignore[arg-type]
+            old.chunk_ids,
+            owner_id=self.owner_id,
         )
         self.state.delete_file(old)
 

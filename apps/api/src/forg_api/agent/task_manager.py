@@ -1,11 +1,20 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from forg_api.agent.models import RetrievalStatus, Task, TaskCreate, TaskPlan
-from forg_api.agent.state import TERMINAL_STATES, TaskStatus, can_transition
+from forg_api.agent.models import (
+    BulkDeleteResult,
+    KeptTask,
+    PlanningContext,
+    RetrievalStatus,
+    Task,
+    TaskCreate,
+    TaskPlan,
+)
+from forg_api.agent.state import TaskStatus, can_transition
+from forg_api.execution.models import ExecutionKind
 from forg_api.repository_inspection.models import RepositoryInspection
 from forg_api.storage.execution_repository import ExecutionRepository
-from forg_api.storage.task_repository import TaskRepository
+from forg_api.storage.task_repository import TaskDeletion, TaskRepository
 
 
 class TaskNotFoundError(LookupError):
@@ -24,6 +33,20 @@ class ActiveTaskDeletionError(ValueError):
     pass
 
 
+_KEPT_REASONS = {
+    TaskDeletion.NOT_FOUND: "Task not found.",
+    TaskDeletion.EXECUTING: (
+        "Active tasks cannot be deleted. Cancel this task and wait for its execution to stop."
+    ),
+    TaskDeletion.PLANNING: (
+        "Active tasks cannot be deleted. Wait for planning to finish, or cancel the task first."
+    ),
+    TaskDeletion.INDEXING: (
+        "Active tasks cannot be deleted. Wait for repository indexing to finish."
+    ),
+}
+
+
 class TaskManager:
     def __init__(
         self,
@@ -33,7 +56,7 @@ class TaskManager:
         self.repository = repository
         self.execution_repository = execution_repository
 
-    def submit(self, request: TaskCreate) -> Task:
+    def submit(self, request: TaskCreate, owner_id: str | None = None) -> Task:
         now = datetime.now(timezone.utc)
         task = Task(
             id=str(uuid4()),
@@ -41,8 +64,9 @@ class TaskManager:
             status=TaskStatus.QUEUED,
             created_at=now,
             updated_at=now,
+            repository_id=request.repository_id,
         )
-        return self.repository.create(task)
+        return self.repository.create(task, owner_id)
 
     def get(self, task_id: str) -> Task:
         task = self.repository.get(task_id)
@@ -50,24 +74,38 @@ class TaskManager:
             raise TaskNotFoundError(task_id)
         return task
 
-    def list(self, limit: int = 100, offset: int = 0) -> tuple[list[Task], int]:
-        return self.repository.list(limit=limit, offset=offset)
+    def list(
+        self, limit: int = 100, offset: int = 0, owner_id: str | None = None
+    ) -> tuple[list[Task], int]:
+        return self.repository.list(limit=limit, offset=offset, owner_id=owner_id)
 
-    def delete(self, task_id: str) -> None:
-        result = self.repository.delete_terminal_task(
-            task_id, tuple(status.value for status in TERMINAL_STATES)
-        )
-        if result is None:
+    def delete(self, task_id: str, owner_id: str | None = None) -> None:
+        outcome = self.repository.delete([task_id], owner_id)[task_id]
+        if outcome is TaskDeletion.NOT_FOUND:
             raise TaskNotFoundError(task_id)
-        if not result:
-            raise ActiveTaskDeletionError(
-                "Active tasks cannot be deleted. Cancel the task first."
-            )
+        if outcome is not TaskDeletion.DELETED:
+            raise ActiveTaskDeletionError(_KEPT_REASONS[outcome])
 
-    def clear_history(self) -> int:
-        return self.repository.delete_terminal_tasks(
-            tuple(status.value for status in TERMINAL_STATES)
+    def delete_many(
+        self, task_ids: list[str], owner_id: str | None = None
+    ) -> BulkDeleteResult:
+        """Delete the tasks that can be deleted; one that cannot does not stop the rest."""
+        outcomes = self.repository.delete(task_ids, owner_id)
+        return BulkDeleteResult(
+            deleted=[
+                task_id
+                for task_id, outcome in outcomes.items()
+                if outcome is TaskDeletion.DELETED
+            ],
+            kept=[
+                KeptTask(task_id=task_id, reason=_KEPT_REASONS[outcome])
+                for task_id, outcome in outcomes.items()
+                if outcome is not TaskDeletion.DELETED
+            ],
         )
+
+    def clear_history(self, owner_id: str | None = None) -> int:
+        return self.repository.delete_terminal_tasks(owner_id)
 
     def transition(
         self,
@@ -78,7 +116,8 @@ class TaskManager:
         task = self.get(task_id)
         if target_status is TaskStatus.COMPLETED:
             raise InvalidTaskTransitionError(
-                "Completion is disabled until a real execution verifier is configured."
+                "Completion is disabled here: only FORG's verifier completes a task, when an "
+                "execution of it succeeds."
             )
         if not can_transition(task.status, target_status):
             raise InvalidTaskTransitionError(
@@ -105,21 +144,37 @@ class TaskManager:
             return task
         if self.execution_repository is not None:
             run = self.execution_repository.request_task_cancellation(task_id)
-            if run is not None and run.state.value in {
-                "succeeded",
-                "failed",
-                "cancelled",
-                "cleanup_failed",
-            }:
+            # A check, or changes that wait for a review, decide nothing about the task.
+            if (
+                run is not None
+                and run.kind is ExecutionKind.TASK_COMMANDS
+                and run.state.value
+                in {
+                    "succeeded",
+                    "failed",
+                    "cancelled",
+                    "cleanup_failed",
+                }
+            ):
                 # Terminal execution wins if it committed before cancellation.
                 return task
-        return self.transition(task_id, TaskStatus.CANCELLED)
+        while True:
+            try:
+                return self.transition(task_id, TaskStatus.CANCELLED)
+            except InvalidTaskTransitionError:
+                # A worker may have moved the task on in between. It cannot do so for long.
+                before, task = task, self.get(task_id)
+                if task.status is TaskStatus.CANCELLED:
+                    return task
+                if task.status is before.status:
+                    raise
 
     def save_plan(
         self,
         task_id: str,
         plan: TaskPlan,
         retrieval_status: RetrievalStatus | None = None,
+        context: PlanningContext | None = None,
     ) -> TaskPlan:
         self.get(task_id)
         changed = self.repository.save_plan(
@@ -127,6 +182,7 @@ class TaskManager:
             plan,
             updated_at=datetime.now(timezone.utc),
             retrieval_status=retrieval_status,
+            context=context,
         )
         if not changed:
             raise InvalidTaskTransitionError(
@@ -147,6 +203,9 @@ class TaskManager:
         if plan is None:
             raise TaskPlanNotFoundError(task_id)
         return plan
+
+    def get_planning_context(self, task_id: str) -> PlanningContext | None:
+        return self.repository.get_planning_context(task_id)
 
     def save_repository_inspection(
         self, task_id: str, inspection: RepositoryInspection

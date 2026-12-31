@@ -1,3 +1,5 @@
+from hashlib import sha256
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -15,6 +17,12 @@ KNOWLEDGE_CATEGORIES: tuple[KnowledgeCategory, ...] = (
     "project-memory",
     "global-memory",
 )
+# Repository content was kept in these, shared by everybody, before each developer got
+# namespaces of their own. Nothing is written to or read from them any more; their content
+# stays until its owner deletes the repository.
+LEGACY_NAMESPACES: tuple[ProjectContentCategory, ...] = ("project-code", "project-docs")
+# The owner of tasks from before accounts existed, which no signed-in user can open.
+UNOWNED = "unowned"
 CONTENT_FIELD = "content"
 EMBEDDING_MODEL = "text-embedding-3-small"
 EMBEDDING_DIMENSION = 1536
@@ -23,12 +31,52 @@ DOCUMENTS_PER_UPSERT = 96
 DOCUMENT_IDS_PER_DELETE = 500
 
 
+def project_identity(owner_id: str, repository_id: str) -> str:
+    """Name one developer's project. The same repository of another has another name."""
+    value = f"forg-project-v2\0{owner_id}\0{repository_id}".encode("utf-8")
+    return "project-" + sha256(value).hexdigest()[:32]
+
+
 class PineconeUnavailable(RuntimeError):
     """Pinecone is not configured or is unavailable."""
 
 
 class IncompatibleIndex(RuntimeError):
     """The configured index exists but does not match FORG's schema."""
+
+
+def failure_message(error: Exception) -> str:
+    """Explain a failed request without provider text, which may hold request details."""
+    from pinecone import errors
+
+    if isinstance(error, PineconeUnavailable):
+        return "Pinecone is disabled or not configured."
+    if isinstance(error, errors.UnauthorizedError):
+        return "Pinecone rejected the API key."
+    if isinstance(error, errors.ForbiddenError):
+        return "The Pinecone API key does not have permission to do this."
+    if isinstance(error, errors.NotFoundError):
+        return "The configured Pinecone index was not found."
+    if isinstance(error, errors.RateLimitError):
+        return "Pinecone's rate or usage limit was reached."
+    if isinstance(error, errors.PaymentRequiredError):
+        return "Pinecone refused the request because of the account's billing or plan."
+    if isinstance(error, TimeoutError):
+        return "Pinecone did not answer in time."
+    if isinstance(error, (errors.PineconeConnectionError, ConnectionError)):
+        return "Pinecone could not be reached."
+    if isinstance(error, errors.ServiceError):
+        return "Pinecone had an internal error."
+    if isinstance(error, errors.ApiError):
+        return "Pinecone rejected the request."
+    return "The Pinecone request failed unexpectedly."
+
+
+def failure_log_detail(error: Exception) -> str:
+    """Identify an error for the log by type and HTTP status only."""
+    status = getattr(error, "status_code", None)
+    name = type(error).__name__
+    return f"{name}, HTTP {status}" if isinstance(status, int) else name
 
 
 class PineconeStatus(BaseModel):
@@ -129,24 +177,40 @@ class PineconeKnowledge:
             and CONTENT_FIELD in expected["fields"]
         )
 
-    def namespace_for(self, category: KnowledgeCategory) -> str:
-        """Return the isolated Documents API namespace for a logical category."""
+    def namespace_for(
+        self, category: KnowledgeCategory, owner_id: str | None = None
+    ) -> str:
+        """Return the namespace of a category, which one developer has alone.
+
+        Only global memory is shared, and it never holds repository content. The owner
+        must come from FORG's records of the task, never from a request.
+        """
         if category not in KNOWLEDGE_CATEGORIES:
             raise ValueError("Unknown knowledge category.")
-        return category
+        if category == "global-memory":
+            if owner_id is not None:
+                raise ValueError("Global memory belongs to no developer.")
+            return category
+        if not owner_id or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", owner_id):
+            raise ValueError("Project knowledge requires its owner.")
+        return f"{category}--{owner_id}"
 
     def upsert_project_documents(
         self,
         category: ProjectContentCategory,
         documents: list[dict[str, Any]],
+        *,
+        owner_id: str,
     ) -> None:
         """Write project content using the schema-based Documents API."""
         if category not in ("project-code", "project-docs"):
             raise ValueError("Repository indexing may only write project content.")
+        namespace = self.namespace_for(category, owner_id)
+        if any(document.get("owner_id") != owner_id for document in documents):
+            raise ValueError("Every document must name the owner of its namespace.")
         if not documents:
             return
         index = self._get_client().index(self.settings.pinecone_index_name)
-        namespace = self.namespace_for(category)
         for start in range(0, len(documents), DOCUMENTS_PER_UPSERT):
             index.documents.upsert(
                 namespace=namespace,
@@ -154,49 +218,99 @@ class PineconeKnowledge:
             )
 
     def delete_project_documents(
-        self, category: ProjectContentCategory, document_ids: list[str]
+        self, category: ProjectContentCategory, document_ids: list[str], *, owner_id: str
     ) -> None:
         """Delete only known document IDs from the matching project-content namespace."""
         if category not in ("project-code", "project-docs"):
             raise ValueError("Repository indexing may only delete project content.")
+        namespace = self.namespace_for(category, owner_id)
         if not document_ids:
             return
         index = self._get_client().index(self.settings.pinecone_index_name)
-        namespace = self.namespace_for(category)
         for start in range(0, len(document_ids), DOCUMENT_IDS_PER_DELETE):
             index.documents.delete(
                 namespace=namespace,
                 ids=document_ids[start : start + DOCUMENT_IDS_PER_DELETE],
             )
 
+    def delete_repository(
+        self, repository_id: str, *, owner_id: str, legacy_project_id: str | None = None
+    ) -> None:
+        """Delete everything indexed from one snapshot, also what no record mentions.
+
+        ``legacy_project_id`` also removes it from the namespaces used before version 16.
+        Pinecone accepts a deletion at once and carries it out a little later.
+        """
+        from pinecone.errors import NotFoundError
+
+        if not re.fullmatch(r"[0-9a-f]{32}", repository_id):
+            raise ValueError("Repository identity is invalid.")
+        targets: list[tuple[str, dict[str, Any]]] = [
+            (
+                self.namespace_for(category, owner_id),
+                {
+                    "$and": [
+                        {"owner_id": {"$eq": owner_id}},
+                        {"repository_id": {"$eq": repository_id}},
+                    ]
+                },
+            )
+            for category in ("project-code", "project-docs", "project-memory")
+        ]
+        if legacy_project_id is not None:
+            targets += [
+                (
+                    namespace,
+                    {
+                        "$and": [
+                            {"project_id": {"$eq": legacy_project_id}},
+                            {"repository_id": {"$eq": repository_id}},
+                        ]
+                    },
+                )
+                for namespace in LEGACY_NAMESPACES
+            ]
+        client = self._get_client()
+        if not client.indexes.exists(self.settings.pinecone_index_name):
+            return
+        index = client.index(self.settings.pinecone_index_name)
+        for namespace, condition in targets:
+            try:
+                index.documents.delete(namespace=namespace, filter=condition)
+            except NotFoundError:
+                continue  # Nothing was ever written to this namespace.
+
     def search_project_documents(
         self,
         category: ProjectContentCategory,
         *,
         query: str,
+        owner_id: str,
         project_id: str,
         repository_id: str,
         top_k: int,
         timeout: float = 8.0,
     ) -> Any:
-        """Search one project-content namespace with both identity filters enforced."""
+        """Search one namespace of one developer, with every identity filter enforced."""
         if category not in ("project-code", "project-docs"):
             raise ValueError("Repository retrieval may only search project content.")
         if not project_id or not repository_id or not query.strip():
             raise ValueError("Repository search requires identity and query text.")
         index = self._get_client().index(self.settings.pinecone_index_name)
         return index.documents.search(
-            namespace=self.namespace_for(category),
+            namespace=self.namespace_for(category, owner_id),
             score_by=[{"type": "embed", "field": CONTENT_FIELD, "query": query}],
             top_k=top_k,
             filter={
                 "$and": [
+                    {"owner_id": {"$eq": owner_id}},
                     {"project_id": {"$eq": project_id}},
                     {"repository_id": {"$eq": repository_id}},
                 ]
             },
             include_fields=[
                 CONTENT_FIELD,
+                "owner_id",
                 "project_id",
                 "repository_id",
                 "category",
@@ -298,6 +412,7 @@ class PineconeKnowledge:
         self,
         category: KnowledgeCategory,
         *,
+        owner_id: str | None = None,
         project_id: str | None = None,
         record_type: str,
         source_path: str | None = None,
@@ -309,10 +424,15 @@ class PineconeKnowledge:
             raise ValueError("Unknown knowledge category.")
         if category != "global-memory" and not project_id:
             raise ValueError("Project knowledge requires project_id.")
+        if category != "global-memory" and not owner_id:
+            raise ValueError("Project knowledge requires its owner.")
+        if category == "global-memory" and (owner_id or project_id or repository_id):
+            raise ValueError("Global memory cannot name a developer or a repository.")
         if category == "global-memory" and source_path:
             raise ValueError("Global memory cannot contain private source paths.")
         metadata = {"category": category, "record_type": record_type}
         for key, value in (
+            ("owner_id", owner_id),
             ("project_id", project_id),
             ("source_path", source_path),
             ("repository_id", repository_id),

@@ -1,0 +1,6 @@
+[project]
+name = "synthetic-inventory"
+version = "1.0.0"
+description = "A small stock list. Synthetic test repository of FORG."
+requires-python = ">=3.11"
+dependencies = []

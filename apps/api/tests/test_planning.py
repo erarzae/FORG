@@ -1,10 +1,13 @@
 import asyncio
+from collections.abc import Sequence
+import json
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from conftest import sign_in
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openai import APIConnectionError, AuthenticationError, RateLimitError
@@ -17,7 +20,9 @@ from forg_api.agent.planner import (
     PlannerAuthenticationError,
     PlannerInvalidResponseError,
     PlannerProviderError,
+    PlannerQuotaError,
     PlannerRateLimitError,
+    PlannerTimeoutError,
     PlannerTransientError,
     PlannerUnavailableError,
 )
@@ -198,7 +203,10 @@ def test_existing_repository_rejects_unsubstantiated_existing_file() -> None:
 
     class StubProvider:
         async def create_plan(
-            self, task_description: str, repository_context: str | None = None
+            self,
+            task_description: str,
+            repository_context: str | None = None,
+            problems: Sequence[str] = (),
         ) -> TaskPlan:
             return expected
 
@@ -404,8 +412,10 @@ def test_plan_api_generates_retrieves_and_rejects_duplicate_request(tmp_path) ->
     stub_planner = StubPlanner()
     orchestrator = AgentOrchestrator(manager, stub_planner)
     app = FastAPI()
+    sign_in(app)
     app.include_router(task_routes.router, prefix="/api/v1/tasks")
     app.dependency_overrides[task_routes.get_orchestrator] = lambda: orchestrator
+    app.dependency_overrides[task_routes.verify_task_repository] = lambda: None
 
     with TestClient(app) as client:
         created = client.post(
@@ -437,8 +447,10 @@ def test_plan_api_returns_configuration_error_without_claiming_success(tmp_path)
 
     orchestrator = AgentOrchestrator(manager, MissingProvider())
     app = FastAPI()
+    sign_in(app)
     app.include_router(task_routes.router, prefix="/api/v1/tasks")
     app.dependency_overrides[task_routes.get_orchestrator] = lambda: orchestrator
+    app.dependency_overrides[task_routes.verify_task_repository] = lambda: None
 
     with TestClient(app) as client:
         created = client.post(
@@ -486,8 +498,10 @@ def test_plan_api_returns_provider_retry_failure_category(
 
     orchestrator = AgentOrchestrator(manager, FailingPlanner())
     app = FastAPI()
+    sign_in(app)
     app.include_router(task_routes.router, prefix="/api/v1/tasks")
     app.dependency_overrides[task_routes.get_orchestrator] = lambda: orchestrator
+    app.dependency_overrides[task_routes.verify_task_repository] = lambda: None
 
     with TestClient(app) as client:
         created = client.post(
@@ -498,3 +512,104 @@ def test_plan_api_returns_provider_retry_failure_category(
     assert response.status_code == expected_status
     assert expected_detail in response.json()["detail"]
     assert manager.get(created["id"]).error == str(planner_error)
+
+
+@pytest.mark.parametrize(
+    ("path", "evidence", "grounded"),
+    [
+        ("src/store.js", "- src/store.js", True),
+        ("src/store.js", "class TaskStore {", True),  # Quoted from inside the file.
+        ("store.js", "class TaskStore {", False),
+        ("src/store.jsx", "class TaskStore {", False),
+        ("src/missing.js", "class TaskStore {", False),
+        ("src/store.js", "class Invented {", False),
+        ("src/store.js", " ", False),
+    ],
+)
+def test_an_existing_file_needs_its_path_and_a_real_quote(
+    path: str, evidence: str, grounded: bool
+) -> None:
+    context = "- src/store.js\nSource file: src/store.js\n```\nclass TaskStore {\n```"
+    plan = TaskPlan.model_construct(
+        repository_facts=[],
+        files_likely_affected=[
+            SimpleNamespace(path=path, evidence=evidence, basis="repository_context", reason="r")
+        ],
+    )
+    if grounded:
+        GroundedPlanner._validate_grounding(plan, "Task", context)
+    else:
+        with pytest.raises(PlannerInvalidResponseError):
+            GroundedPlanner._validate_grounding(plan, "Task", context)
+
+
+CONTEXT = "Source file: a.js\n```\nconst a = 1;\nconst b = 2;\n```"
+
+
+def fact_plan(*evidence: str) -> TaskPlan:
+    return valid_plan(
+        repository_facts=[{"fact": f"Fact {n}", "evidence": e} for n, e in enumerate(evidence)]
+    )
+
+
+class Answers:
+    """Gives one prepared answer after another and keeps what it was told."""
+
+    def __init__(self, *answers: TaskPlan | Exception) -> None:
+        self.answers = list(answers)
+        self.problems: list[tuple[str, ...]] = []
+
+    async def create_plan(
+        self, task: str, context: str | None = None, problems: Sequence[str] = ()
+    ) -> TaskPlan:
+        assert (task, context) == ("Task", CONTEXT)
+        self.problems.append(tuple(problems))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def test_a_misquoted_plan_is_corrected_and_checked_again() -> None:
+    # A closing fence that is not there, which is what Gemini did in a real run.
+    provider = Answers(fact_plan("const a = 1;\n```", "const b = 2;", "a = 3"), fact_plan("const a = 1;"))
+    plan = asyncio.run(GroundedPlanner(provider).plan("Task", CONTEXT))
+    assert plan.repository_facts[0].evidence == "const a = 1;"
+    first, second = provider.problems
+    assert first == () and len(second) == 2  # Every wrong excerpt, and only those.
+    assert "Fact 0" in second[0] and "Fact 2" in second[1] and "exact excerpt" in second[0]
+
+
+@pytest.mark.parametrize("evidence", ["const a = 1;\n```", "const a  = 1;", "...", "", " \n"])
+def test_grounding_is_never_loosened(evidence: str) -> None:
+    provider = Answers(*[fact_plan(evidence)] * 5)
+    with pytest.raises(PlannerInvalidResponseError, match="without matching evidence"):
+        asyncio.run(GroundedPlanner(provider).plan("Task", CONTEXT))
+    assert len(provider.problems) == 3
+
+
+def test_a_malformed_answer_is_asked_for_again_but_an_outage_is_not() -> None:
+    malformed = PlannerInvalidResponseError("It did not match the required structure.")
+    provider = Answers(malformed, fact_plan("const a = 1;"))
+    asyncio.run(GroundedPlanner(provider).plan("Task", CONTEXT))
+    assert provider.problems[1] == ("It did not match the required structure.",)
+    for error in (PlannerRateLimitError("x"), PlannerTimeoutError("x"), PlannerQuotaError("x")):
+        provider = Answers(error, fact_plan("const a = 1;"))
+        with pytest.raises(type(error)):
+            asyncio.run(GroundedPlanner(provider).plan("Task", CONTEXT))
+        assert len(provider.problems) == 1
+
+
+def test_what_the_model_is_told_is_bounded() -> None:
+    provider = Answers(fact_plan(*["x" * 5_000] * 20), fact_plan("const a = 1;"))
+    asyncio.run(GroundedPlanner(provider).plan("Task", CONTEXT))
+    assert len(provider.problems[1]) == 10
+    assert all(len(problem) < 700 for problem in provider.problems[1])
+
+
+def test_openai_is_told_why_a_plan_was_refused() -> None:
+    client = mock_client(valid_plan())
+    provider = OpenAIPlanningProvider(api_key="test-key", model="gpt-test-model", client=client)
+    asyncio.run(provider.create_plan("Task", CONTEXT, ["Fact 1 is wrong."]))
+    sent = json.loads(client.responses.parse.await_args.kwargs["input"])
+    assert sent["previous_plan_refused_because"] == ["Fact 1 is wrong."]

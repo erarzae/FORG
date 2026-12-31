@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   cancelTask,
   clearTaskHistory,
   createTask,
   deleteTask,
+  deleteTasks,
   listTasks,
   type ForgTask,
 } from "@/lib/api/client";
@@ -23,9 +24,14 @@ export function useTasks() {
     error: null,
   });
 
+  const latestRequest = useRef(0);
+
   const refresh = useCallback(async () => {
+    const request = ++latestRequest.current;
     try {
       const result = await listTasks();
+      // An older answer could bring back a task that was just deleted.
+      if (request !== latestRequest.current) return;
       setState((current) => ({
         ...current,
         tasks: result.items,
@@ -33,6 +39,7 @@ export function useTasks() {
         error: null,
       }));
     } catch (error) {
+      if (request !== latestRequest.current) return;
       setState((current) => ({
         ...current,
         loading: false,
@@ -48,8 +55,8 @@ export function useTasks() {
     return () => window.clearInterval(interval);
   }, [refresh]);
 
-  const submit = useCallback(async (description: string) => {
-    const task = await createTask(description);
+  const submit = useCallback(async (description: string, repositoryId?: string) => {
+    const task = await createTask(description, repositoryId);
     await refresh();
     return task;
   }, [refresh]);
@@ -61,8 +68,19 @@ export function useTasks() {
   }, [refresh]);
 
   const remove = useCallback(async (taskId: string) => {
-    await deleteTask(taskId);
-    await refresh();
+    try {
+      await deleteTask(taskId);
+    } finally {
+      await refresh();
+    }
+  }, [refresh]);
+
+  const removeMany = useCallback(async (taskIds: string[]) => {
+    try {
+      return await deleteTasks(taskIds);
+    } finally {
+      await refresh();
+    }
   }, [refresh]);
 
   const clearHistory = useCallback(async () => {
@@ -71,5 +89,5 @@ export function useTasks() {
     return result.deleted_count;
   }, [refresh]);
 
-  return { ...state, refresh, submit, cancel, remove, clearHistory };
+  return { ...state, refresh, submit, cancel, remove, removeMany, clearHistory };
 }

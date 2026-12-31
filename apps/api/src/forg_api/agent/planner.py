@@ -1,7 +1,16 @@
-from typing import Protocol
+import logging
+import re
+from typing import Any, Protocol
 
 from forg_api.agent.models import TaskPlan
 from forg_api.agent.providers.base import PlanningProvider
+
+logger = logging.getLogger(__name__)
+
+# The first request, and how often an unusable plan may be corrected.
+MAX_PLANNING_ATTEMPTS = 3
+MAX_SHOWN_PROBLEMS = 10
+MAX_SHOWN_CHARACTERS = 400
 
 
 class PlannerError(RuntimeError):
@@ -17,11 +26,15 @@ class PlannerAuthenticationError(PlannerError):
 
 
 class PlannerRateLimitError(PlannerError):
-    pass
+    """A limit that passes by itself, after ``retry_after`` seconds if that is known."""
+
+    def __init__(self, message: str, retry_after: int | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class PlannerQuotaError(PlannerError):
-    pass
+    """The quota is used up. Only its owner, or the next day, changes that."""
 
 
 class PlannerTransientError(PlannerError):
@@ -41,7 +54,11 @@ class PlannerProviderError(PlannerError):
 
 
 class PlannerInvalidResponseError(PlannerError):
-    pass
+    """The plan cannot be used. ``problems`` tell the model what to correct."""
+
+    def __init__(self, message: str, problems: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.problems = problems or (message,)
 
 
 class Planner(Protocol):
@@ -53,7 +70,22 @@ class Planner(Protocol):
         """Return a validated plan grounded in the supplied untrusted inputs."""
 
 
+def _names_file(context: str, path: str) -> bool:
+    """Whether the context has exactly this path, not only as part of another one."""
+    return bool(re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", context))
+
+
+def _shown(text: str) -> str:
+    cut = text[:MAX_SHOWN_CHARACTERS]
+    return repr(cut) + (" (cut off)" if len(text) > len(cut) else "")
+
+
 class GroundedPlanner:
+    """Accepts a plan only if it is grounded, and asks again if the model can correct it.
+
+    A corrected plan must pass exactly the same checks. Nothing is repaired here.
+    """
+
     def __init__(self, provider: "PlanningProvider") -> None:
         self.provider = provider
 
@@ -62,14 +94,28 @@ class GroundedPlanner:
         task_description: str,
         repository_context: str | None = None,
     ) -> TaskPlan:
-        plan = await self.provider.create_plan(task_description, repository_context)
-        self._validate_grounding(plan, task_description, repository_context)
-        orders = [step.order for step in plan.implementation_steps]
-        if orders != list(range(1, len(orders) + 1)):
-            raise PlannerInvalidResponseError(
-                "The generated plan steps were not in a valid ordered sequence."
-            )
-        return plan
+        correction: dict[str, Any] = {}
+        for attempt in range(1, MAX_PLANNING_ATTEMPTS + 1):
+            try:
+                plan = await self.provider.create_plan(
+                    task_description, repository_context, **correction
+                )
+                self._validate_grounding(plan, task_description, repository_context)
+                orders = [step.order for step in plan.implementation_steps]
+                if orders != list(range(1, len(orders) + 1)):
+                    raise PlannerInvalidResponseError(
+                        "The generated plan steps were not in a valid ordered sequence."
+                    )
+                return plan
+            except PlannerInvalidResponseError as error:
+                # Every other failure, such as a timeout or a quota, ends planning at once.
+                logger.warning(
+                    "Plan %s of %s was refused: %s", attempt, MAX_PLANNING_ATTEMPTS, error
+                )
+                if attempt == MAX_PLANNING_ATTEMPTS:
+                    raise
+                correction = {"problems": error.problems[:MAX_SHOWN_PROBLEMS]}
+        raise AssertionError("unreachable")
 
     @staticmethod
     def _validate_grounding(
@@ -77,11 +123,18 @@ class GroundedPlanner:
         task_description: str,
         repository_context: str | None,
     ) -> None:
-        for fact in plan.repository_facts:
-            if not repository_context or fact.evidence not in repository_context:
-                raise PlannerInvalidResponseError(
-                    "The plan included a repository fact without matching evidence."
-                )
+        unsupported = tuple(
+            f"The evidence of the repository fact {_shown(fact.fact)} is not an exact excerpt "
+            f"of repository_context: {_shown(fact.evidence)}"
+            for fact in plan.repository_facts
+            if not repository_context
+            or not fact.evidence.strip()
+            or fact.evidence not in repository_context
+        )
+        if unsupported:
+            raise PlannerInvalidResponseError(
+                "The plan included a repository fact without matching evidence.", unsupported
+            )
         for file in plan.files_likely_affected:
             if file.basis == "proposed_new_file":
                 if not file.reason.strip() or not file.evidence.strip():
@@ -93,13 +146,20 @@ class GroundedPlanner:
             if repository_context:
                 grounded_in_repository = (
                     file.basis == "repository_context"
+                    and bool(file.evidence.strip())
                     and file.evidence in repository_context
-                    and file.path in file.evidence
+                    # The quote may come from inside the file, but the file must be named.
+                    and _names_file(repository_context, file.path)
                 )
                 if not grounded_in_repository:
                     raise PlannerInvalidResponseError(
                         "Existing repository files must be grounded in supplied repository context; "
-                        "mark additions as proposed_new_file."
+                        "mark additions as proposed_new_file.",
+                        (
+                            f"The file {_shown(file.path)} is not grounded in "
+                            f"repository_context. Its basis is {file.basis} and its evidence "
+                            f"is {_shown(file.evidence)}",
+                        ),
                     )
                 continue
 

@@ -131,12 +131,13 @@ def test_status_does_not_leak_provider_exception() -> None:
 
 def test_category_metadata_isolated_and_global_source_blocked() -> None:
     service = PineconeKnowledge(settings())
-    assert service.namespace_for("project-code") == "project-code"
-    assert service.namespace_for("project-docs") == "project-docs"
-    assert service.namespace_for("project-memory") == "project-memory"
+    assert service.namespace_for("project-code", "ada") == "project-code--ada"
+    assert service.namespace_for("project-docs", "ada") == "project-docs--ada"
+    assert service.namespace_for("project-memory", "ada") == "project-memory--ada"
     assert service.namespace_for("global-memory") == "global-memory"
     metadata = service.validate_metadata(
         "project-code",
+        owner_id="ada",
         project_id="project-1",
         record_type="source-file",
         source_path="src/main.py",
@@ -145,7 +146,7 @@ def test_category_metadata_isolated_and_global_source_blocked() -> None:
         task_id="task-1",
     )
     assert metadata["category"] == "project-code"
-    assert metadata["project_id"] == "project-1"
+    assert (metadata["owner_id"], metadata["project_id"]) == ("ada", "project-1")
     assert metadata["source_path"] == "src/main.py"
     assert metadata["task_id"] == "task-1"
     with pytest.raises(ValueError, match="private source"):
@@ -156,6 +157,10 @@ def test_category_metadata_isolated_and_global_source_blocked() -> None:
         )
     with pytest.raises(ValueError, match="project_id"):
         service.validate_metadata("project-docs", record_type="document")
+    with pytest.raises(ValueError, match="owner"):
+        service.validate_metadata("project-docs", project_id="p", record_type="document")
+    with pytest.raises(ValueError, match="cannot name"):
+        service.validate_metadata("global-memory", owner_id="ada", record_type="note")
 
 
 def test_status_endpoints_are_safe_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:

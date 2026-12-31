@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from openai import (
@@ -47,16 +48,19 @@ class OpenAIPlanningProvider:
         self,
         task_description: str,
         repository_context: str | None = None,
+        problems: Sequence[str] = (),
     ) -> TaskPlan:
         if not self.configured:
             raise PlannerUnavailableError(
                 "OpenAI planning is not configured. Set OPENAI_API_KEY on the backend."
             )
 
-        input_payload = {
+        input_payload: dict[str, Any] = {
             "task_description": task_description,
             "repository_context": repository_context,
         }
+        if problems:
+            input_payload["previous_plan_refused_because"] = list(problems)
         if self._client is not None:
             return await self._parse_response(self._client, input_payload)
 
@@ -67,7 +71,7 @@ class OpenAIPlanningProvider:
         ) as client:
             return await self._parse_response(client, input_payload)
 
-    async def _parse_response(self, client: Any, input_payload: dict[str, str | None]) -> TaskPlan:
+    async def _parse_response(self, client: Any, input_payload: dict[str, Any]) -> TaskPlan:
         try:
             response = await client.responses.parse(
                 model=self.model,

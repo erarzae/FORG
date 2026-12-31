@@ -1,0 +1,12 @@
+{
+  "name": "synthetic-task-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A small task list with an HTTP API. Synthetic test repository of FORG.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test",
+    "build": "node scripts/build.js"
+  }
+}
