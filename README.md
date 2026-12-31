@@ -89,13 +89,13 @@ Keep all provider keys only in the backend `.env` or process environment—never
 
 The SQLite task initializer adds a nullable `plan_json` column to existing databases when absent, preserving previously stored task records.
 
-### Repository inspection (Milestone 4A)
+### Repository inspection
 
 Repository inspection is a separate read-only service behind a narrow workspace interface. For local development, set `FORG_WORKSPACE_ROOT` in the backend environment to one trusted workspace directory and restart the API. The public API accepts no filesystem path. A task with an attached repository uses that repository's verified snapshot instead; the configured root is only for tasks without one. Leave it unset to disable inspection for those tasks. A future Sprite workspace can implement the same interface without exposing the host filesystem.
 
 Inspection summarizes languages, frameworks, manifests, structure, key files and likely test commands, and includes a bounded selection of sanitized source context for planning. It never executes scripts or writes repository files. It excludes environment/credential files, private keys, symlinks, generated/dependency directories, binary files, and oversized files. Planner requests automatically use a task's saved inspection unless an explicit `repository_context` is supplied.
 
-### Repository intake (Stage 2)
+### Repository intake
 
 Repositories can be registered from public GitHub or ZIP archives. GitHub intake accepts `owner/repository` or an HTTPS `github.com` repository URL, resolves the selected branch to a commit SHA, and stores an immutable archive snapshot. This route reads only public repositories; private ones come through the [GitHub App](docs/github-app.md).
 
@@ -114,13 +114,13 @@ Stale staging directories and orphaned lock files older than `FORG_REPOSITORY_ST
 
 To request a real Gemini plan locally, set `GEMINI_API_KEY` in the root `.env` and ensure `AI_PROVIDER=gemini`, restart FastAPI, submit a task in the dashboard, then select **Generate plan**. The task must be queued. On success it remains in `planning`, and the stored result can be retrieved from `GET /api/v1/tasks/{task_id}/plan`. Without valid selected-provider configuration, the task is marked failed and the API returns a clear provider error; no mock plan is returned.
 
-### Optional Pinecone knowledge layer (Milestone 4B)
+### Optional Pinecone knowledge layer
 
 Pinecone is a separate, disabled-by-default persistence integration; it does not change provider selection, planning, or repository inspection. Set `PINECONE_ENABLED=true` and `PINECONE_API_KEY` in the backend environment to enable status checks. `PINECONE_INDEX_NAME` defaults to `forg-knowledge`; `PINECONE_CLOUD` and `PINECONE_REGION` are required only when creating a missing index. FORG uses the Pinecone Python SDK Documents API schema with `text-embedding-3-small` (1,536 dimensions, global processing location for Starter plan compatibility) and full-text search on `content`. Document writes and embedded search use Pinecone's matching model configuration and `truncate=END`.
 
 `GET /api/v1/knowledge/connection-status` and `GET /api/v1/knowledge/index-status` return safe status only; they do not create or mutate an index. Index provisioning is exposed to backend code via the isolated knowledge service: it creates only when the index is absent, reuses a compatible index, and fails without modifying an incompatible one. The service defines isolated `project-code`, `project-docs`, `project-memory`, and `global-memory` namespaces/categories and metadata validation. Global memory rejects source paths to avoid placing private project source there. Pinecone documents: [text-embedding-3-small](https://docs.pinecone.io/models/text-embedding-3-small). No indexing API or planner retrieval is enabled in this milestone.
 
-### Repository indexing (Milestone 4C)
+### Repository indexing
 
 Repository indexing is a task-scoped, read-only pipeline separate from planning and AI providers. First call `POST /api/v1/tasks/{task_id}/repository/inspect`, then start or resume one bounded batch with `POST /api/v1/tasks/{task_id}/repository/index` (returns `202`) and poll `GET /api/v1/tasks/{task_id}/repository/index`. Repeat the POST while status is `partial`; each request rescans and reconciles the safe candidate manifest, then processes the next bounded batch. Completion is reported only after all eligible candidates succeed and a complete scan permits stale-record cleanup. Status includes discovered/eligible/indexed/skipped/deferred/updated/deleted/failed file counts, chunk counts by namespace, `status` (`running`, `partial`, `complete`, or `failed`), and a safe error message. Only the owner of the task can use these endpoints.
 
@@ -134,7 +134,7 @@ Files are split into lossless, line-aware chunks (target maximum 4,000 character
 
 **Windows and WSL.** `FORG_WORKSPACE_ROOT` may be a Windows path such as `C:/project` even if the API runs in WSL, where it is opened as `/mnt/c/project`. The directory has the same repository identity either way, so an index built from one is found from the other. This assumes WSL's default `/mnt` mount location.
 
-### Sandbox providers and ledger (Stage 3, M0–M2.1)
+### Sandbox providers and ledger
 
 `forg_api.execution.sandbox` defines a provider-independent contract, typed models and errors, and a factory. It is disabled by default (`FORG_SANDBOX_ENABLED=false`), and nothing starts it automatically. Through the API, administrators can request the [connectivity check](docs/connectivity-check.md), and developers [coding executions](docs/coding-execution.md) of their own tasks. Unsupported or misconfigured providers fail with a clear error; FORG never falls back to another provider.
 
@@ -167,4 +167,4 @@ A developer can let FORG [change the code](docs/coding-execution.md) of a planne
 
 ## Current scope
 
-FORG can create and persist structured plans using the selected Gemini or OpenAI provider and accept validated public GitHub/ZIP repository snapshots. It recognises JavaScript, TypeScript, and Python projects and can edit a snapshot and run its checks in a temporary sandbox, so far only for its own synthetic test repositories. Installing packages, sending changes to GitHub, and deployment are not implemented.
+FORG can create and persist structured plans using the selected Gemini or OpenAI provider and accept validated public GitHub/ZIP repository snapshots. It recognises JavaScript, TypeScript, and Python projects and can edit a snapshot and run its checks in a temporary sandbox, so far only for its own synthetic test repositories. Installing packages, sending changes to GitHub, and deployment are not implemented yet.
